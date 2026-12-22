@@ -1,0 +1,93 @@
+{
+  "name": "slims-desktop",
+  "productName": "SLiMS Desktop",
+  "version": "9.8.0",
+  "description": "SLiMS 9 Bulian Standalone Desktop Application for Windows",
+  "main": "src/main.js",
+  "author": "SLiMS Desktop",
+  "license": "GPL-3.0",
+  "scripts": {
+    "prepare:icon": "C:\\laragon\\bin\\php\\php-8.3.30-Win32-vs16-x64\\php.exe scripts/generate-icon.php",
+    "prepare:runtime": "powershell -ExecutionPolicy Bypass -File scripts/prepare-runtime.ps1",
+    "start": "electron .",
+    "test:smoke": "node scripts/smoke-test.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win nsis zip"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16"
+  },
+  "devDependencies": {
+    "electron": "^33.3.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "id.web.slims.desktop",
+    "productName": "SLiMS Desktop",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "templates/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "runtime",
+        "to": "runtime"
+      },
+      {
+        "from": "..",
+        "to": "slims",
+        "filter": [
+          "**/*",
+          "!desktop/**",
+          "!.git/**",
+          "!.github/**",
+          "!node_modules/**",
+          "!files/backup/**",
+          "!files/cache/**",
+          "!images/cache/**",
+          "!Dockerfile",
+          "!docker-compose.yml",
+          "!entrypoint.sh",
+          "!config/database.php",
+          "!config/env.php",
+          "!config/auth.php",
+          "!config/csp.php",
+          "!config/captcha.php",
+          "!config/mail.php",
+          "!config/sysconfig.local.inc.php",
+          "!sysconfig.local.inc.php",
+          "!.env"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SLiMS Desktop",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico"
+    }
+  }
+}
