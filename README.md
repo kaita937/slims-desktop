@@ -8,10 +8,10 @@ Aplikasi desktop mandiri **SLiMS (Senayan Library Management System) 9 Bulian v9
 
 Silakan unduh versi siap pakai melalui halaman **[GitHub Releases (Latest)](https://github.com/kaita937/slims-desktop/releases/latest)**:
 
-| Pilihan Paket | Nama File | Keterangan |
+| Pilihan Paket | Link Download Langsung | Keterangan |
 | :--- | :--- | :--- |
-| **Installer Windows (Rekomendasi)** | `SLiMS Desktop Setup 9.8.0.exe` | Instalasi sekali klik dengan shortcut Desktop & Start Menu. Data tersimpan aman di `%LOCALAPPDATA%\SLiMS-Desktop`. |
-| **Versi Portable (Flashdisk / Tanpa Install)** | `SLiMS Desktop-9.8.0-win.zip` | Ekstrak lalu jalankan `SLiMS Desktop.exe`. Data tersimpan di folder `./data` di samping `.exe`. |
+| **Installer Windows (Rekomendasi)** | [Download SLiMS.Desktop.Setup.9.8.0.exe](https://github.com/kaita937/slims-desktop/releases/latest/download/SLiMS.Desktop.Setup.9.8.0.exe) | Instalasi sekali klik dengan shortcut Desktop & Start Menu (`181,8 MB`). Data tersimpan aman di `%LOCALAPPDATA%\SLiMS-Desktop`. |
+| **Versi Portable (Flashdisk / Tanpa Install)** | [Download SLiMS.Desktop-9.8.0-win.zip](https://github.com/kaita937/slims-desktop/releases/latest/download/SLiMS.Desktop-9.8.0-win.zip) | Ekstrak lalu jalankan `SLiMS Desktop.exe` (`232,8 MB`). Data tersimpan di folder `./data` di samping `.exe`. |
 
 > [!NOTE]
 > Saat menjalankan aplikasi pertama kali, muncul peringatan Windows SmartScreen adalah hal wajar untuk aplikasi tanpa sertifikat berbayar. Klik **More info** → **Run anyway**.
