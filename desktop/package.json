@@ -7,7 +7,7 @@
   "author": "SLiMS Desktop",
   "license": "GPL-3.0",
   "scripts": {
-    "prepare:icon": "powershell -NoProfile -Command \"& (if (Test-Path 'runtime/php/php.exe') { 'runtime/php/php.exe' } else { 'C:/laragon/bin/php/php-8.3.30-Win32-vs16-x64/php.exe' }) scripts/generate-icon.php\"",
+    "prepare:icon": "powershell -NoProfile -Command \"if (Test-Path 'runtime/php/php.exe') { & 'runtime/php/php.exe' -d extension_dir=runtime/php/ext -d extension=gd scripts/generate-icon.php } else { & 'C:/laragon/bin/php/php-8.3.30-Win32-vs16-x64/php.exe' scripts/generate-icon.php }\"",
     "prepare:runtime": "powershell -ExecutionPolicy Bypass -File scripts/prepare-runtime.ps1",
     "prepare:runtime:cache": "powershell -ExecutionPolicy Bypass -File scripts/prepare-runtime.ps1 -FromReleaseCache",
     "start": "electron .",

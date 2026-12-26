@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$StageDir,
     [Parameter(Mandatory = $true)][string]$TargetDir,
     [string]$ExeName = "SLiMS Desktop.exe",
-    [string]$ZipPath = ""
+    [string]$ZipPath = "",
+    [switch]$NoRelaunch
 )
 
 $ErrorActionPreference = "Continue"
@@ -86,5 +87,9 @@ try {
 
 # 4. Relaunch updated SLiMS Desktop.exe
 $NewExe = Join-Path $TargetDir $ExeName
-Write-UpdateLog "Update complete! Relaunching $NewExe"
-Start-Process -FilePath $NewExe -WorkingDirectory $TargetDir
+if (-not $NoRelaunch) {
+    Write-UpdateLog "Update complete! Relaunching $NewExe"
+    Start-Process -FilePath $NewExe -WorkingDirectory $TargetDir
+} else {
+    Write-UpdateLog "Update complete (NoRelaunch specified)."
+}
