@@ -1,0 +1,114 @@
+name: Build & Publish SLiMS Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to publish (e.g. v9.8.1)'
+        required: true
+        default: 'v9.8.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Electron & dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Fetch pre-packaged Apache + PHP 8.3 + MariaDB runtime cache
+        working-directory: desktop
+        shell: pwsh
+        run: ./scripts/prepare-runtime.ps1 -FromReleaseCache
+
+      - name: Generate 256x256 application icons
+        working-directory: desktop
+        shell: pwsh
+        run: ./runtime/php/php.exe scripts/generate-icon.php
+
+      - name: Run automated 9-step end-to-end smoke test
+        working-directory: desktop
+        run: node scripts/smoke-test.js
+
+      - name: Build Windows NSIS Installer (.exe), latest.yml, & Portable (.zip)
+        working-directory: desktop
+        shell: pwsh
+        run: npx electron-builder --win nsis zip --publish never
+
+      - name: Inject portable.flag into Portable ZIP archive
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipFile = Get-ChildItem dist -Filter "SLiMS-Desktop-*-win.zip" | Select-Object -First 1
+          if (-not $zipFile) { throw "Portable ZIP artifact not found in desktop/dist" }
+          $zip = [System.IO.Compression.ZipFile]::Open($zipFile.FullName, [System.IO.Compression.ZipArchiveMode]::Update)
+          $existing = $zip.GetEntry("portable.flag")
+          if ($existing) { $existing.Delete() }
+          $entry = $zip.CreateEntry("portable.flag")
+          $writer = New-Object System.IO.StreamWriter($entry.Open())
+          $writer.Write("portable")
+          $writer.Close()
+          $zip.Dispose()
+          Write-Host "Injected portable.flag into $($zipFile.Name)"
+
+      - name: Publish GitHub Release with Auto-Update Artifacts
+        working-directory: desktop
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag_name }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v")
+          $exe = Get-ChildItem dist -Filter "SLiMS-Desktop-Setup-*.exe" | Select-Object -First 1
+          $bmap = Get-ChildItem dist -Filter "SLiMS-Desktop-Setup-*.exe.blockmap" | Select-Object -First 1
+          $yml = Join-Path "dist" "latest.yml"
+          $zip = Get-ChildItem dist -Filter "SLiMS-Desktop-*-win.zip" | Select-Object -First 1
+
+          if (-not $exe -or -not $bmap -or -not (Test-Path $yml) -or -not $zip) {
+            Get-ChildItem dist | Out-String | Write-Host
+            throw "Missing required release artifacts in desktop/dist"
+          }
+
+          $notes = @"
+          ## SLiMS Desktop $tag (Windows 64-bit)
+
+          Aplikasi desktop mandiri **SLiMS 9 Bulian** lengkap dengan:
+          - **Auto-Update langsung dari dalam aplikasi** (mendukung versi Installer ``.exe`` maupun Portable ``.zip`` tanpa menghapus data perpustakaan)
+          - **Mode Akses WiFi / LAN + QR Code** (buka OPAC, **Dashboard Admin ``/admin``**, dan Buku Tamu dari HP/laptop lain di satu WiFi)
+          - **Koneksi Internet & Copy Cataloguing Penuh** (SSL ``cacert.pem``, PEAR ``File_MARC``, MARC Import/Export/SRU, Z39.50 SRU Library of Congress, P2P SLiMS)
+
+          ### Pilihan Unduhan
+          - **``$($exe.Name)``** *(Installer — Rekomendasi)*
+          - **``$($zip.Name)``** *(Portable — ekstrak & jalankan, data tersimpan di ``./data``)*
+          "@
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --repo ${{ github.repository }} *> $null
+          $relExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($relExists) {
+            gh release upload $tag $exe.FullName $bmap.FullName $yml $zip.FullName --repo ${{ github.repository }} --clobber
+            gh release edit $tag --repo ${{ github.repository }} --draft=false --latest --title "SLiMS Desktop $tag (Windows)" --notes $notes
+          } else {
+            gh release create $tag $exe.FullName $bmap.FullName $yml $zip.FullName --repo ${{ github.repository }} --latest --title "SLiMS Desktop $tag (Windows)" --notes $notes
+          }

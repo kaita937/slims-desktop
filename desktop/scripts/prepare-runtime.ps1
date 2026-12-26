@@ -2,7 +2,9 @@ param(
     [string]$ApacheSource = "C:\laragon\bin\apache\httpd-2.4.54-win64-VS16",
     [string]$PhpSource    = "C:\laragon\bin\php\php-8.3.30-Win32-vs16-x64",
     [string]$MariaDbUrl   = "https://archive.mariadb.org/mariadb-10.11.10/winx64-packages/mariadb-10.11.10-winx64.zip",
-    [string]$MariaDbVer   = "mariadb-10.11.10-winx64"
+    [string]$MariaDbVer   = "mariadb-10.11.10-winx64",
+    [switch]$FromReleaseCache,
+    [string]$ReleaseCacheUrl = "https://github.com/kaita937/slims-desktop/releases/download/runtime-win64-v1/slims-runtime-win64-v1.zip"
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,6 +15,29 @@ $TmpDir     = Join-Path $DesktopDir ".tmp"
 
 New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
+
+if ($FromReleaseCache) {
+    Write-Host "=== Fetching pre-packaged Windows runtime cache ==="
+    $CacheZip = Join-Path $TmpDir "slims-runtime-win64-v1.zip"
+    if (-not (Test-Path $CacheZip) -or (Get-Item $CacheZip).Length -lt 20MB) {
+        if (Test-Path $CacheZip) { Remove-Item $CacheZip -Force }
+        & curl.exe -L --fail --retry 3 --retry-delay 3 -o $CacheZip $ReleaseCacheUrl
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to download runtime cache from $ReleaseCacheUrl"
+        }
+    }
+    if (Test-Path $RuntimeDir) { Remove-Item $RuntimeDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
+    Expand-Archive -Path $CacheZip -DestinationPath $RuntimeDir -Force
+    $caCheck = Join-Path $RuntimeDir "php\extras\ssl\cacert.pem"
+    if (-not (Test-Path $caCheck)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $caCheck) | Out-Null
+        & curl.exe -L --fail --retry 3 -o $caCheck "https://curl.se/ca/cacert.pem"
+    }
+    $totalMB = [math]::Round(((Get-ChildItem $RuntimeDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+    Write-Host "=== RUNTIME CACHE READY (Total: $totalMB MB) ==="
+    exit 0
+}
 
 function Copy-VcRuntimeDlls([string]$TargetDir) {
     $dlls = @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
@@ -63,10 +88,21 @@ foreach ($ext in $phpExts) {
     }
 }
 
+$sslTargetDir = Join-Path $PhpTarget "extras\ssl"
+New-Item -ItemType Directory -Force -Path $sslTargetDir | Out-Null
 $sslDir = Join-Path $PhpSource "extras\ssl"
 if (Test-Path $sslDir) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $PhpTarget "extras\ssl") | Out-Null
-    Copy-Item "$sslDir\*" (Join-Path $PhpTarget "extras\ssl") -Recurse -Force
+    Copy-Item "$sslDir\*" $sslTargetDir -Recurse -Force
+}
+$caTarget = Join-Path $sslTargetDir "cacert.pem"
+if (-not (Test-Path $caTarget)) {
+    if (Test-Path "C:\laragon\etc\ssl\cacert.pem") {
+        Copy-Item "C:\laragon\etc\ssl\cacert.pem" $caTarget -Force
+    } else {
+        Write-Host "Downloading Mozilla CA bundle (cacert.pem)..."
+        & curl.exe -L --fail --retry 3 -o $caTarget "https://curl.se/ca/cacert.pem"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to download cacert.pem" }
+    }
 }
 Copy-VcRuntimeDlls $PhpTarget
 $phpSizeMB = [math]::Round(((Get-ChildItem $PhpTarget -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)

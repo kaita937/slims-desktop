@@ -1,21 +1,25 @@
 {
   "name": "slims-desktop",
   "productName": "SLiMS Desktop",
-  "version": "9.8.0",
+  "version": "9.8.1",
   "description": "SLiMS 9 Bulian Standalone Desktop Application for Windows",
   "main": "src/main.js",
   "author": "SLiMS Desktop",
   "license": "GPL-3.0",
   "scripts": {
-    "prepare:icon": "C:\\laragon\\bin\\php\\php-8.3.30-Win32-vs16-x64\\php.exe scripts/generate-icon.php",
+    "prepare:icon": "powershell -NoProfile -Command \"& (if (Test-Path 'runtime/php/php.exe') { 'runtime/php/php.exe' } else { 'C:/laragon/bin/php/php-8.3.30-Win32-vs16-x64/php.exe' }) scripts/generate-icon.php\"",
     "prepare:runtime": "powershell -ExecutionPolicy Bypass -File scripts/prepare-runtime.ps1",
+    "prepare:runtime:cache": "powershell -ExecutionPolicy Bypass -File scripts/prepare-runtime.ps1 -FromReleaseCache",
     "start": "electron .",
     "test:smoke": "node scripts/smoke-test.js",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win nsis zip"
+    "dist": "electron-builder --win nsis zip --publish never",
+    "release": "powershell -ExecutionPolicy Bypass -File scripts/release.ps1"
   },
   "dependencies": {
-    "adm-zip": "^0.5.16"
+    "adm-zip": "^0.5.16",
+    "electron-updater": "^6.3.9",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "electron": "^33.3.0",
@@ -25,6 +29,14 @@
     "appId": "id.web.slims.desktop",
     "productName": "SLiMS Desktop",
     "asar": true,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "kaita937",
+        "repo": "slims-desktop",
+        "releaseType": "release"
+      }
+    ],
     "files": [
       "src/**/*",
       "templates/**/*",
@@ -35,6 +47,14 @@
       {
         "from": "runtime",
         "to": "runtime"
+      },
+      {
+        "from": "migrations",
+        "to": "migrations"
+      },
+      {
+        "from": "scripts/apply-portable-update.ps1",
+        "to": "apply-portable-update.ps1"
       },
       {
         "from": "..",
@@ -65,6 +85,7 @@
     ],
     "win": {
       "icon": "assets/icon.ico",
+      "artifactName": "SLiMS-Desktop-${version}-win.${ext}",
       "target": [
         {
           "target": "nsis",
@@ -81,6 +102,7 @@
       ]
     },
     "nsis": {
+      "artifactName": "SLiMS-Desktop-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

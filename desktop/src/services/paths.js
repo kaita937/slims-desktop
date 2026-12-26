@@ -43,32 +43,44 @@ function resolveAppPaths(options = {}) {
     : path.resolve(appDir, '..');
 
   const runtimeRoot = path.join(resourcesRoot, 'runtime');
+  const migrationsRoot = path.join(resourcesRoot, 'migrations');
+  const portableUpdateScriptPath = isPackaged
+    ? path.join(resourcesRoot, 'apply-portable-update.ps1')
+    : path.join(appDir, 'scripts', 'apply-portable-update.ps1');
+
   const templatesRoot = path.join(appDir, 'templates');
   const assetsRoot = path.join(appDir, 'assets');
+
+  const exeDir = path.dirname(process.execPath);
+  const portableFlagPath = path.join(exeDir, 'portable.flag');
+  const isPortable = Boolean(
+    process.env.PORTABLE_EXECUTABLE_DIR ||
+    (isPackaged && fs.existsSync(portableFlagPath))
+  );
 
   let dataRoot;
   if (options.dataDirOverride) {
     dataRoot = path.resolve(options.dataDirOverride);
   } else if (process.env.SLIMS_DATA_DIR_OVERRIDE) {
     dataRoot = path.resolve(process.env.SLIMS_DATA_DIR_OVERRIDE);
+  } else if (process.env.PORTABLE_EXECUTABLE_DIR) {
+    dataRoot = path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'data');
+  } else if (isPortable) {
+    dataRoot = path.join(exeDir, 'data');
   } else {
-    const exeDir = path.dirname(process.execPath);
-    const portableFlagPath = path.join(exeDir, 'portable.flag');
-    if (process.env.PORTABLE_EXECUTABLE_DIR) {
-      dataRoot = path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'data');
-    } else if (isPackaged && fs.existsSync(portableFlagPath)) {
-      dataRoot = path.join(exeDir, 'data');
-    } else {
-      const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || exeDir, 'AppData', 'Local');
-      dataRoot = path.join(localAppData, 'SLiMS-Desktop');
-    }
+    const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || exeDir, 'AppData', 'Local');
+    dataRoot = path.join(localAppData, 'SLiMS-Desktop');
   }
 
   const dirs = {
     isPackaged,
+    isPortable,
+    exeDir,
     appDir,
     slimsRoot,
     runtimeRoot,
+    migrationsRoot,
+    portableUpdateScriptPath,
     phpDir: path.join(runtimeRoot, 'php'),
     apacheDir: path.join(runtimeRoot, 'apache'),
     mariadbDir: path.join(runtimeRoot, 'mariadb'),
@@ -129,7 +141,6 @@ function initializeDataDirectories(paths) {
     const srcImages = path.join(paths.slimsRoot, 'images');
     const srcFiles = path.join(paths.slimsRoot, 'files');
 
-    // Copy default images (skip cache)
     if (fs.existsSync(srcImages)) {
       const entries = fs.readdirSync(srcImages, { withFileTypes: true });
       for (const entry of entries) {
@@ -144,7 +155,6 @@ function initializeDataDirectories(paths) {
       }
     }
 
-    // Copy default files (e.g. membercard templates, skip cache/backup)
     if (fs.existsSync(srcFiles)) {
       const entries = fs.readdirSync(srcFiles, { withFileTypes: true });
       for (const entry of entries) {

@@ -13,6 +13,8 @@ class WebServerService {
     this.httpPort = options.httpPort || 18980;
     this.dbPort = options.dbPort || 33079;
     this.dbName = options.dbName || 'slims';
+    this.lanAccessEnabled = Boolean(options.lanAccessEnabled);
+    this.lanAllowAdmin = options.lanAllowAdmin !== undefined ? Boolean(options.lanAllowAdmin) : true;
     this.process = null;
     this.httpdConfPath = path.join(paths.runtimeConfDir, 'httpd.conf');
     this.phpIniPath = path.join(paths.runtimeConfDir, 'php.ini');
@@ -22,6 +24,10 @@ class WebServerService {
 
   get baseUrl() {
     return `http://127.0.0.1:${this.httpPort}`;
+  }
+
+  get listenHost() {
+    return this.lanAccessEnabled ? '0.0.0.0' : '127.0.0.1';
   }
 
   get httpdBin() {
@@ -47,6 +53,11 @@ class WebServerService {
     );
     fs.writeFileSync(this.phpIniPath, phpIniContent, 'utf8');
 
+    const accessPolicy = this.lanAccessEnabled ? 'Require all granted' : 'Require local';
+    const adminAccessPolicy = (this.lanAccessEnabled && this.lanAllowAdmin)
+      ? 'Require all granted'
+      : 'Require local';
+
     const httpdConfContent = renderTemplate(
       path.join(this.paths.templatesRoot, 'httpd.conf.tpl'),
       {
@@ -56,8 +67,13 @@ class WebServerService {
         DATA_DIR: toPosixPath(this.paths.dataRoot),
         LOGS_DIR: toPosixPath(this.paths.logsDir),
         RUNTIME_CONF_DIR: toPosixPath(this.paths.runtimeConfDir),
+        LISTEN_HOST: this.listenHost,
         HTTP_PORT: this.httpPort,
-        DB_PORT: this.dbPort
+        DB_PORT: this.dbPort,
+        LAN_MODE: this.lanAccessEnabled ? '1' : '0',
+        LAN_ALLOW_ADMIN: (this.lanAccessEnabled && this.lanAllowAdmin) ? '1' : '0',
+        ACCESS_POLICY: accessPolicy,
+        ADMIN_ACCESS_POLICY: adminAccessPolicy
       }
     );
     fs.writeFileSync(this.httpdConfPath, httpdConfContent, 'utf8');
@@ -74,6 +90,8 @@ class WebServerService {
       ...process.env,
       PATH: `${this.paths.phpDir};${path.join(this.paths.apacheDir, 'bin')};${process.env.PATH || ''}`,
       SLIMS_DESKTOP: '1',
+      SLIMS_LAN_MODE: this.lanAccessEnabled ? '1' : '0',
+      SLIMS_LAN_ALLOW_ADMIN: (this.lanAccessEnabled && this.lanAllowAdmin) ? '1' : '0',
       SLIMS_DATA_DIR: this.paths.dataRoot,
       SLIMS_DB_HOST: '127.0.0.1',
       SLIMS_DB_PORT: String(this.dbPort),

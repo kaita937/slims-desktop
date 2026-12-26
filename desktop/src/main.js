@@ -6,17 +6,23 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron')
 
 const { resolveAppPaths, initializeDataDirectories } = require('./services/paths');
 const { findFreePort } = require('./services/ports');
+const SettingsService = require('./services/settings');
 const DatabaseService = require('./services/database');
 const WebServerService = require('./services/webserver');
 const WindowManager = require('./services/windows');
+const { LanInfoService } = require('./services/lan-info');
+const UpdaterService = require('./services/updater');
 const { createFullBackup, restoreBackup } = require('./services/backup');
 
 const isSmokeExit = process.argv.includes('--auto-smoke-exit');
 
 let paths = null;
+let settingsService = null;
 let dbService = null;
 let webService = null;
 let windowManager = null;
+let lanInfoService = null;
+let updaterService = null;
 let isShuttingDown = false;
 let isRestarting = false;
 
@@ -68,6 +74,8 @@ function setupIpcHandlers() {
 }
 
 function buildAppMenu() {
+  const settings = settingsService.get();
+
   const template = [
     {
       label: 'Mode & Jendela',
@@ -89,6 +97,31 @@ function buildAppMenu() {
         },
         { type: 'separator' },
         {
+          label: 'Izinkan Akses via WiFi / LAN (OPAC, Admin & Buku Tamu)',
+          type: 'checkbox',
+          checked: Boolean(settings.lanAccessEnabled),
+          click: async (menuItem) => {
+            await applyLanModeChange({ lanAccessEnabled: menuItem.checked }, true);
+          }
+        },
+        {
+          label: 'Izinkan Buka /admin dari Perangkat Lain di WiFi',
+          type: 'checkbox',
+          checked: Boolean(settings.lanAllowAdmin),
+          click: async (menuItem) => {
+            await applyLanModeChange({ lanAllowAdmin: menuItem.checked }, false);
+          }
+        },
+        {
+          label: 'Lihat Alamat WiFi & QR Code...',
+          accelerator: 'CmdOrCtrl+Shift+W',
+          click: () => {
+            const parent = BrowserWindow.getFocusedWindow() || windowManager.mainWin;
+            lanInfoService.openModal(parent);
+          }
+        },
+        { type: 'separator' },
+        {
           label: 'Keluar',
           accelerator: 'Alt+F4',
           click: () => app.quit()
@@ -98,6 +131,20 @@ function buildAppMenu() {
     {
       label: 'Data & Pemeliharaan',
       submenu: [
+        {
+          label: 'Cek Pembaruan Aplikasi...',
+          click: () => updaterService.checkForUpdates({ manual: true })
+        },
+        {
+          label: 'Cek Pembaruan Otomatis Saat Mulai',
+          type: 'checkbox',
+          checked: Boolean(settings.autoCheckUpdates),
+          click: (menuItem) => {
+            settingsService.update({ autoCheckUpdates: menuItem.checked });
+            buildAppMenu();
+          }
+        },
+        { type: 'separator' },
         {
           label: 'Backup Data Perpustakaan (.zip)...',
           accelerator: 'CmdOrCtrl+Shift+B',
@@ -202,17 +249,77 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function startServices(onStatus) {
-  const dbPort = await findFreePort(33079);
-  const httpPort = await findFreePort(18980);
+async function resolveHttpPortForSettings(settings) {
+  if (settings.lanAccessEnabled) {
+    return findFreePort(settings.lanHttpPort || 8089, '0.0.0.0');
+  }
+  return findFreePort(18980, '127.0.0.1');
+}
 
-  dbService = new DatabaseService(paths, { port: dbPort });
-  webService = new WebServerService(paths, { httpPort, dbPort });
+async function startWebServerOnly(onStatus = () => {}) {
+  const settings = settingsService.get();
+  const httpPort = await resolveHttpPortForSettings(settings);
 
-  await dbService.start(onStatus);
+  webService = new WebServerService(paths, {
+    httpPort,
+    dbPort: dbService.port,
+    lanAccessEnabled: settings.lanAccessEnabled,
+    lanAllowAdmin: settings.lanAllowAdmin
+  });
+
   await webService.start(onStatus);
-
   windowManager.setBaseUrl(webService.baseUrl);
+}
+
+async function startServices(onStatus) {
+  const dbPort = await findFreePort(33079, '127.0.0.1');
+  dbService = new DatabaseService(paths, {
+    port: dbPort,
+    appVersion: app.getVersion()
+  });
+  await dbService.start(onStatus);
+  await startWebServerOnly(onStatus);
+}
+
+async function applyLanModeChange(partialSettings, openQrOnEnable = false) {
+  if (isRestarting) return;
+  isRestarting = true;
+
+  const prevUrl = webService ? webService.baseUrl : '';
+  settingsService.update(partialSettings);
+  buildAppMenu();
+
+  try {
+    if (webService) {
+      await webService.stop();
+      webService = null;
+    }
+    await startWebServerOnly(() => {});
+
+    // Navigate open windows if port changed (e.g., 18980 <-> 8089)
+    if (prevUrl && webService.baseUrl !== prevUrl) {
+      for (const win of [windowManager.mainWin, windowManager.opacWin, windowManager.visitorWin]) {
+        if (win && !win.isDestroyed()) {
+          const currentUrl = win.webContents.getURL() || '';
+          const nextUrl = currentUrl.startsWith(prevUrl)
+            ? webService.baseUrl + currentUrl.slice(prevUrl.length)
+            : `${webService.baseUrl}/index.php?p=login`;
+          win.loadURL(nextUrl);
+        }
+      }
+    }
+
+    lanInfoService.refreshIfOpen();
+
+    if (openQrOnEnable && settingsService.get('lanAccessEnabled')) {
+      const parent = BrowserWindow.getFocusedWindow() || windowManager.mainWin;
+      await lanInfoService.openModal(parent);
+    }
+  } catch (err) {
+    dialog.showErrorBox('Gagal Mengubah Mode WiFi / LAN', err.message || String(err));
+  } finally {
+    isRestarting = false;
+  }
 }
 
 async function stopServices() {
@@ -233,6 +340,7 @@ async function restartServices() {
     await stopServices();
     await startServices(() => {});
     windowManager.reloadAllWindows();
+    lanInfoService.refreshIfOpen();
     if (windowManager.mainWin && !windowManager.mainWin.isDestroyed()) {
       dialog.showMessageBox(windowManager.mainWin, {
         type: 'info',
@@ -269,7 +377,25 @@ app.whenReady().then(async () => {
   });
   initializeDataDirectories(paths);
 
+  settingsService = new SettingsService(paths);
   windowManager = new WindowManager(paths);
+
+  lanInfoService = new LanInfoService(paths, settingsService, {
+    getHttpPort: () => (webService ? webService.httpPort : (settingsService.get('lanHttpPort') || 8089)),
+    onToggleLan: async (enabled) => applyLanModeChange({ lanAccessEnabled: enabled }, false),
+    onToggleLanAdmin: async (allowAdmin) => applyLanModeChange({ lanAllowAdmin: allowAdmin }, false)
+  });
+  lanInfoService.registerIpc();
+
+  updaterService = new UpdaterService(paths, {
+    getMainWindow: () => BrowserWindow.getFocusedWindow() || windowManager.mainWin,
+    prepareForInstall: async () => {
+      isShuttingDown = true;
+      if (windowManager) windowManager.closeSecondaryWindows();
+      await stopServices();
+    }
+  });
+
   setupIpcHandlers();
   buildAppMenu();
 
@@ -286,6 +412,13 @@ app.whenReady().then(async () => {
         if (isSmokeExit) {
           console.log(`SMOKE_OK baseUrl=${webService.baseUrl} dataRoot=${paths.dataRoot}`);
           setTimeout(() => app.quit(), 400);
+          return;
+        }
+
+        if (settingsService.get('autoCheckUpdates')) {
+          setTimeout(() => {
+            updaterService.checkForUpdates({ manual: false }).catch(() => {});
+          }, 6000);
         }
       }
     });

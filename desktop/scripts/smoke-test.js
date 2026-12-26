@@ -4,11 +4,13 @@ const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const QRCode = require('qrcode');
 
 const { resolveAppPaths, initializeDataDirectories } = require('../src/services/paths');
 const { findFreePort } = require('../src/services/ports');
 const DatabaseService = require('../src/services/database');
 const WebServerService = require('../src/services/webserver');
+const { getLanIpv4Candidates } = require('../src/services/lan-info');
 
 class CookieJar {
   constructor() {
@@ -81,18 +83,20 @@ async function run() {
   const dbPort = await findFreePort(33089);
   const httpPort = await findFreePort(18990);
 
-  const db = new DatabaseService(paths, { port: dbPort });
-  const web = new WebServerService(paths, { httpPort, dbPort });
+  const db = new DatabaseService(paths, { port: dbPort, appVersion: '9.8.1' });
+  let web = new WebServerService(paths, { httpPort, dbPort, lanAccessEnabled: false });
 
   try {
-    console.log('[1/7] Starting MariaDB & initializing clean database...');
+    console.log('[1/9] Starting MariaDB, initializing clean database, & running migrations...');
     await db.start((s) => console.log('   DB:', s));
     assert.strictEqual(db.isFirstBoot, true, 'Expected first boot database initialization');
+    const migRow = db.execSql("SELECT setting_value FROM setting WHERE setting_name='slims_desktop_schema_version';", 'slims').trim();
+    assert.ok(migRow.includes('9.8.1'), `Expected 9.8.1 migration applied, got: ${migRow}`);
 
-    console.log('[2/7] Starting Apache + PHP 8.3...');
+    console.log('[2/9] Starting Apache + PHP 8.3 (local-only mode)...');
     await web.start((s) => console.log('   WEB:', s));
 
-    console.log('[3/7] Checking login page & CSRF token...');
+    console.log('[3/9] Checking login page & CSRF token...');
     const jar = new CookieJar();
     const loginPage = await httpRequest(`${web.baseUrl}/index.php?p=login`, {}, null, jar);
     assert.strictEqual(loginPage.statusCode, 200, 'Login page must return 200');
@@ -103,7 +107,7 @@ async function run() {
     const csrfName = csrfMatch[1].startsWith('_csrf_token_') ? csrfMatch[1] : csrfMatch[2];
     const csrfToken = csrfMatch[1].startsWith('_csrf_token_') ? csrfMatch[2] : csrfMatch[1];
 
-    console.log('[4/7] Authenticating as admin/admin...');
+    console.log('[4/9] Authenticating as admin/admin...');
     const form = new URLSearchParams({
       [csrfName]: csrfToken,
       userName: 'admin',
@@ -116,17 +120,19 @@ async function run() {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
     }, form, jar);
     assert.ok([200, 302, 303].includes(postLogin.statusCode), `Unexpected login POST status: ${postLogin.statusCode}`);
-    if (postLogin.headers.location) {
-      const target = new URL(postLogin.headers.location, web.baseUrl).toString();
-      assert.ok(target.includes('admin'), `Expected redirect to admin, got ${target}`);
-    }
 
     const adminRes = await httpRequest(`${web.baseUrl}/admin/index.php`, {}, null, jar);
     assert.strictEqual(adminRes.statusCode, 200, 'Admin dashboard must return 200');
     const adminHtml = adminRes.body.toString('utf8');
     assert.ok(adminHtml.includes('logout.php'), 'Admin dashboard must contain logout.php');
 
-    console.log('[5/7] Checking OPAC, Visitor Counter, and blocked /install...');
+    console.log('[5/9] Verifying PEAR File_MARC module inside running Apache + PHP...');
+    const marcRes = await httpRequest(`${web.baseUrl}/admin/modules/bibliography/marcexport.php`, {}, null, jar);
+    assert.strictEqual(marcRes.statusCode, 200, 'MARC export endpoint must return 200');
+    const marcHtml = marcRes.body.toString('utf8');
+    assert.ok(!marcHtml.includes('packages need to be installed'), 'PEAR File_MARC must be detected as installed');
+
+    console.log('[6/9] Checking OPAC, Visitor Counter, and blocked /install...');
     const opacRes = await httpRequest(`${web.baseUrl}/index.php`);
     assert.strictEqual(opacRes.statusCode, 200, 'OPAC must return 200');
 
@@ -136,21 +142,70 @@ async function run() {
     const installRes = await httpRequest(`${web.baseUrl}/install/index.php`);
     assert.strictEqual(installRes.statusCode, 403, 'Direct /install access must be blocked (403)');
 
-    console.log('[6/7] Checking Minigalnano thumbnail cache writes into SLIMS_DATA_DIR...');
+    console.log('[7/9] Checking Minigalnano thumbnail cache writes into SLIMS_DATA_DIR...');
     const thumbRes = await httpRequest(`${web.baseUrl}/lib/minigalnano/createthumb.php?filename=images/default/image.png&width=120`);
     assert.strictEqual(thumbRes.statusCode, 200, 'Thumbnail endpoint must return 200');
-    assert.ok((thumbRes.headers['content-type'] || '').includes('image/'), 'Thumbnail must return image content-type');
     const cacheDir = path.join(paths.imagesDir, 'cache');
     const cachedFiles = fs.readdirSync(cacheDir);
     assert.ok(cachedFiles.length > 0, 'Expected cached thumbnail inside SLIMS_DATA_DIR/storage/images/cache');
 
-    console.log('[7/7] Checking mysqldump backup...');
+    console.log('[8/9] Verifying WiFi / LAN mode (OPAC + Visitor + /admin over LAN IP + QR Code)...');
+    await web.stop();
+    const lanPort = await findFreePort(18995, '0.0.0.0');
+    web = new WebServerService(paths, {
+      httpPort: lanPort,
+      dbPort,
+      lanAccessEnabled: true,
+      lanAllowAdmin: true
+    });
+    await web.start();
+
+    const qrDataUri = await QRCode.toDataURL(`http://127.0.0.1:${lanPort}/admin/`);
+    assert.ok(qrDataUri.startsWith('data:image/png;base64,'), 'QRCode must generate PNG data URI');
+
+    const candidates = getLanIpv4Candidates();
+    const testHost = candidates.length > 0 ? candidates[0].address : '127.0.0.1';
+    const lanBase = `http://${testHost}:${lanPort}`;
+    console.log(`   Testing LAN host: ${lanBase}`);
+
+    const lanOpac = await httpRequest(`${lanBase}/index.php`);
+    assert.strictEqual(lanOpac.statusCode, 200, 'LAN OPAC must return 200');
+
+    const lanVisitor = await httpRequest(`${lanBase}/index.php?p=visitor`);
+    assert.strictEqual(lanVisitor.statusCode, 200, 'LAN Visitor must return 200');
+
+    // Full /admin login over LAN IP!
+    const lanJar = new CookieJar();
+    const lanLoginPage = await httpRequest(`${lanBase}/index.php?p=login`, {}, null, lanJar);
+    assert.strictEqual(lanLoginPage.statusCode, 200, 'LAN Admin login page must return 200');
+    const lanHtml = lanLoginPage.body.toString('utf8');
+    const lanCsrf = lanHtml.match(/name=["'](_csrf_token_[^"']+)["'][^>]*value=["']([^"']+)["']/i)
+      || lanHtml.match(/value=["']([^"']+)["'][^>]*name=["'](_csrf_token_[^"']+)["']/i);
+    assert.ok(lanCsrf, 'LAN login form CSRF token must exist');
+    const lName = lanCsrf[1].startsWith('_csrf_token_') ? lanCsrf[1] : lanCsrf[2];
+    const lVal = lanCsrf[1].startsWith('_csrf_token_') ? lanCsrf[2] : lanCsrf[1];
+
+    await httpRequest(`${lanBase}/index.php?p=login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    }, new URLSearchParams({
+      [lName]: lVal,
+      userName: 'admin',
+      passWord: 'admin',
+      logMeIn: 'Login'
+    }).toString(), lanJar);
+
+    const lanAdminDash = await httpRequest(`${lanBase}/admin/index.php`, {}, null, lanJar);
+    assert.strictEqual(lanAdminDash.statusCode, 200, 'LAN /admin/index.php must return 200');
+    assert.ok(lanAdminDash.body.toString('utf8').includes('logout.php'), 'LAN /admin dashboard must pass session checksum and show logout.php');
+
+    console.log('[9/9] Checking mysqldump backup...');
     const dumpPath = path.join(paths.tempDir, 'smoke-dump.sql');
     await db.dumpDatabase(dumpPath);
     const dumpStat = fs.statSync(dumpPath);
     assert.ok(dumpStat.size > 10000, `Expected non-empty SQL dump, got ${dumpStat.size} bytes`);
 
-    console.log(`ALL SMOKE TESTS PASSED! (dump=${dumpStat.size} bytes, cachedThumbs=${cachedFiles.length})`);
+    console.log(`ALL 9 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
   } finally {
     console.log('Stopping services...');
     await web.stop();

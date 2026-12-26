@@ -5,12 +5,14 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const { toPosixPath, renderTemplate } = require('./paths');
 const { cleanupStalePidFile, killProcessTree, sleep } = require('./process-util');
+const { runPendingMigrations } = require('./migrations');
 
 class DatabaseService {
   constructor(paths, options = {}) {
     this.paths = paths;
     this.port = options.port || 33079;
     this.dbName = options.dbName || 'slims';
+    this.appVersion = options.appVersion || '9.8.0';
     this.process = null;
     this.myIniPath = path.join(paths.runtimeConfDir, 'my.ini');
     this.pidFile = path.join(paths.logsDir, 'mariadb.pid');
@@ -90,6 +92,7 @@ class DatabaseService {
 
     await this.waitUntilReady(30000, () => spawnError);
     await this.ensureSlimsDatabase(onStatus);
+    await runPendingMigrations(this.paths, this, this.appVersion, onStatus);
   }
 
   ping() {

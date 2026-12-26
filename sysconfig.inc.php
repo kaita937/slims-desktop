@@ -191,6 +191,11 @@ if (!SLIMS_DESKTOP && !file_exists(SB.'config'.DS.'database.php')) {
   }
 }
 
+// Include bundled pure-PHP PEAR packages (File_MARC, System, PEAR_Exception)
+if (is_dir(LIB . 'pear')) {
+  set_include_path(get_include_path() . PATH_SEPARATOR . LIB . 'pear');
+}
+
 // Extension check
 \SLiMS\Extension::throwIfNotFulfilled();
 
@@ -823,8 +828,11 @@ if (!SLIMS_DESKTOP) {
   ]);
 }
 
-// Desktop offline overrides
+// Desktop mode overrides (offline-safe defaults + active SRU + optional WiFi/LAN sharing)
 if (SLIMS_DESKTOP) {
+  $slimsLanMode = (getenv('SLIMS_LAN_MODE') === '1' || ($_SERVER['SLIMS_LAN_MODE'] ?? '') === '1');
+  $slimsLanAllowAdmin = (getenv('SLIMS_LAN_ALLOW_ADMIN') === '1' || ($_SERVER['SLIMS_LAN_ALLOW_ADMIN'] ?? '') === '1');
+
   $sysconf['OAI']['enable'] = false;
   $sysconf['ucs']['enable'] = false;
   $sysconf['chat_system']['enabled'] = false;
@@ -836,7 +844,28 @@ if (SLIMS_DESKTOP) {
   $sysconf['captcha']['smc']['enable'] = false;
   $sysconf['captcha']['member']['enable'] = false;
   $sysconf['captcha']['forgot']['enable'] = false;
-  $sysconf['allowed_counter_ip'] = ['127.0.0.1', '::1'];
+
+  // Active Library of Congress Z39.50 SRU endpoint (replaces retired z3950.loc.gov:7090/voyager)
+  $sysconf['z3950_SRU_source'][1] = [
+    'uri' => 'http://lx2.loc.gov:210/LCDB',
+    'name' => 'Library of Congress SRU (LCDB)'
+  ];
+
+  if ($slimsLanMode) {
+    // Allow Visitor Counter check-ins from any phone/tablet/PC on the same WiFi/LAN
+    $sysconf['enable_counter_by_ip'] = false;
+    $sysconf['allowed_counter_ip'] = ['127.0.0.1', '::1'];
+
+    // If admin over WiFi is disabled in desktop settings, block remote access to ?p=login and /admin
+    $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '';
+    $isLocalLoopback = in_array($remoteAddr, ['127.0.0.1', '::1', ''], true);
+    if (!$slimsLanAllowAdmin && !$isLocalLoopback && ((($_GET['p'] ?? '') === 'login') || \SLiMS\Url::isAdmin())) {
+      header('HTTP/1.1 403 Forbidden');
+      exit('Akses Admin dari perangkat WiFi/LAN dinonaktifkan di pengaturan SLiMS Desktop.');
+    }
+  } else {
+    $sysconf['allowed_counter_ip'] = ['127.0.0.1', '::1'];
+  }
 }
 
 // sysconfig ini hook execution

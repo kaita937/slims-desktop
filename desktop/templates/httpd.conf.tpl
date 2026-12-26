@@ -1,7 +1,7 @@
 ServerRoot "{{APACHE_DIR}}"
 PidFile "{{LOGS_DIR}}/httpd.pid"
 
-Listen 127.0.0.1:{{HTTP_PORT}}
+Listen {{LISTEN_HOST}}:{{HTTP_PORT}}
 ServerName 127.0.0.1:{{HTTP_PORT}}
 ServerTokens Prod
 ServerSignature Off
@@ -48,6 +48,8 @@ PHPIniDir "{{RUNTIME_CONF_DIR}}"
 
 # Pass desktop environment directly into PHP
 SetEnv SLIMS_DESKTOP "1"
+SetEnv SLIMS_LAN_MODE "{{LAN_MODE}}"
+SetEnv SLIMS_LAN_ALLOW_ADMIN "{{LAN_ALLOW_ADMIN}}"
 SetEnv SLIMS_DATA_DIR "{{DATA_DIR}}"
 SetEnv SLIMS_DB_HOST "127.0.0.1"
 SetEnv SLIMS_DB_PORT "{{DB_PORT}}"
@@ -74,21 +76,21 @@ Alias "/images" "{{DATA_DIR}}/storage/images"
 <Directory "{{DATA_DIR}}/storage/images">
     Options -Indexes +FollowSymLinks
     AllowOverride None
-    Require local
+    {{ACCESS_POLICY}}
 </Directory>
 
 Alias "/files" "{{DATA_DIR}}/storage/files"
 <Directory "{{DATA_DIR}}/storage/files">
     Options -Indexes +FollowSymLinks
     AllowOverride None
-    Require local
+    {{ACCESS_POLICY}}
 </Directory>
 
 Alias "/repository" "{{DATA_DIR}}/storage/repository"
 <Directory "{{DATA_DIR}}/storage/repository">
     Options -Indexes +FollowSymLinks
     AllowOverride None
-    Require local
+    {{ACCESS_POLICY}}
 </Directory>
 
 # SLiMS application DocumentRoot (read-only in Program Files)
@@ -97,7 +99,15 @@ DocumentRoot "{{SLIMS_DIR}}"
     Options -Indexes +FollowSymLinks
     AllowOverride All
     DirectoryIndex index.php index.html
-    Require local
+    {{ACCESS_POLICY}}
+</Directory>
+
+# Explicit access policy for /admin when WiFi/LAN sharing is active
+<Directory "{{SLIMS_DIR}}/admin">
+    Options -Indexes +FollowSymLinks
+    AllowOverride All
+    DirectoryIndex index.php index.html
+    {{ADMIN_ACCESS_POLICY}}
 </Directory>
 
 # Disable direct web access to installer and upgrade directories in desktop mode
