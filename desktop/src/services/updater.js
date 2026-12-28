@@ -1,12 +1,12 @@
 'use strict';
 
 const fs = require('fs');
-const https = require('https');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { app, BrowserWindow, dialog } = require('electron');
 const { compareSemver } = require('./migrations');
+const { fetchJson, downloadFile } = require('./net-util');
 const {
   rawFs,
   safeRemoveFile,
@@ -18,127 +18,12 @@ const {
 const GITHUB_OWNER = 'kaita937';
 const GITHUB_REPO = 'slims-desktop';
 
-function httpsGetJson(urlStr) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(urlStr, {
-      headers: {
-        'User-Agent': `SLiMS-Desktop-Updater/${app.getVersion()}`,
-        Accept: 'application/vnd.github+json'
-      },
-      timeout: 15000
-    }, (res) => {
-      if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
-        res.resume();
-        return resolve(httpsGetJson(res.headers.location));
-      }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error(`GitHub API merespons HTTP ${res.statusCode}`));
-      }
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch (err) {
-          reject(err);
-        }
-      });
-    });
-    req.on('error', reject);
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('Koneksi ke GitHub timeout'));
-    });
-  });
-}
-
-function downloadFileWithProgress(urlStr, destPath, onProgress = () => {}) {
-  const partPath = `${destPath}.part`;
-  safeRemoveFile(destPath);
-  safeRemoveFile(partPath);
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const fail = (err) => {
-      if (settled) return;
-      settled = true;
-      safeRemoveFile(partPath);
-      reject(err);
-    };
-
-    const follow = (targetUrl, redirects = 0) => {
-      if (redirects > 6) return fail(new Error('Terlalu banyak redirect unduhan'));
-
-      const req = https.get(targetUrl, {
-        headers: { 'User-Agent': `SLiMS-Desktop-Updater/${app.getVersion()}` },
-        timeout: 30000
-      }, (res) => {
-        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-          res.resume();
-          const nextUrl = new URL(res.headers.location, targetUrl).toString();
-          return follow(nextUrl, redirects + 1);
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          return fail(new Error(`Gagal mengunduh paket (HTTP ${res.statusCode})`));
-        }
-
-        const totalBytes = parseInt(res.headers['content-length'] || '0', 10) || 0;
-        let receivedBytes = 0;
-        const fileStream = rawFs.createWriteStream(partPath);
-
-        res.on('data', (chunk) => {
-          receivedBytes += chunk.length;
-          onProgress(receivedBytes, totalBytes);
-        });
-
-        res.on('error', (err) => {
-          fileStream.destroy();
-          fail(err);
-        });
-
-        res.pipe(fileStream);
-
-        fileStream.on('finish', () => {
-          fileStream.close((closeErr) => {
-            if (closeErr) return fail(closeErr);
-            if (totalBytes > 0 && receivedBytes < totalBytes) {
-              return fail(new Error(`Unduhan terputus (${receivedBytes} dari ${totalBytes} byte)`));
-            }
-            try {
-              safeRemoveFile(destPath);
-              rawFs.renameSync(partPath, destPath);
-              settled = true;
-              resolve(destPath);
-            } catch (renameErr) {
-              fail(renameErr);
-            }
-          });
-        });
-
-        fileStream.on('error', (err) => {
-          res.destroy();
-          fail(err);
-        });
-      });
-
-      req.on('error', fail);
-      req.on('timeout', () => {
-        req.destroy();
-        fail(new Error('Unduhan terputus karena timeout'));
-      });
-    };
-
-    follow(urlStr);
-  });
-}
-
 class UpdaterService {
   constructor(paths, callbacks = {}) {
     this.paths = paths;
     this.getMainWindow = callbacks.getMainWindow || (() => null);
     this.prepareForInstall = callbacks.prepareForInstall || (async () => {});
+    this.hotfixService = callbacks.hotfixService || null;
     this.progressWin = null;
     this.isChecking = false;
     this._installAccepted = false;
@@ -223,7 +108,12 @@ class UpdaterService {
     this._installAccepted = false;
 
     try {
-      if (!this.paths.isPackaged && !process.env.SLIMS_FORCE_PORTABLE_UPDATER_TEST) {
+      const allowDevTest = Boolean(
+        process.env.SLIMS_FORCE_PORTABLE_UPDATER_TEST ||
+        process.env.SLIMS_FORCE_HOTFIX_TEST
+      );
+
+      if (!this.paths.isPackaged && !allowDevTest) {
         if (manual) {
           dialog.showMessageBox(this.getMainWindow() || undefined, {
             type: 'info',
@@ -235,10 +125,39 @@ class UpdaterService {
         return;
       }
 
+      let fullHandled = false;
       if (this.paths.isPortable || process.env.SLIMS_FORCE_PORTABLE_UPDATER_TEST) {
-        await this._checkPortableUpdate({ manual });
-      } else {
-        await this._checkNsisUpdate({ manual });
+        fullHandled = await this._checkPortableUpdate({ manual });
+      } else if (this.paths.isPackaged) {
+        fullHandled = await this._checkNsisUpdate({ manual });
+      }
+
+      if (fullHandled) return;
+
+      let hotfixAppliedRev = 0;
+      if (this.hotfixService) {
+        const hotfixResult = await this.hotfixService.checkAndPrompt({
+          manual,
+          onProgressWindow: {
+            open: (title) => this._openProgressWindow(title),
+            set: (heading, detail, pct) => this._setProgress(heading, detail, pct),
+            close: () => this._closeProgressWindow()
+          }
+        });
+        hotfixAppliedRev = hotfixResult.appliedRevision || 0;
+        if (hotfixResult.available && hotfixResult.prompted) {
+          return;
+        }
+      }
+
+      if (manual) {
+        const hotfixLabel = hotfixAppliedRev > 0 ? ` (Hotfix #${hotfixAppliedRev})` : '';
+        dialog.showMessageBox(this.getMainWindow() || undefined, {
+          type: 'info',
+          title: 'Aplikasi Sudah Terbaru',
+          message: `Anda sudah menggunakan SLiMS Desktop versi terbaru (v${app.getVersion()}${hotfixLabel}).`,
+          buttons: ['OK']
+        });
       }
     } catch (err) {
       this._closeProgressWindow();
@@ -253,7 +172,7 @@ class UpdaterService {
         dialog.showMessageBox(this.getMainWindow() || undefined, {
           type: 'warning',
           title: 'Tidak Dapat Mengecek Pembaruan',
-          message: 'Gagal memeriksa versi terbaru dari GitHub.',
+          message: 'Gagal memeriksa pembaruan dari GitHub.',
           detail: `${err.message || err}\n\nPastikan komputer terhubung ke WiFi/internet.`
         });
       }
@@ -263,21 +182,15 @@ class UpdaterService {
   }
 
   async _checkPortableUpdate({ manual }) {
-    const release = await httpsGetJson(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`);
+    const release = await fetchJson(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`, {
+      userAgent: `SLiMS-Desktop-Updater/${app.getVersion()}`
+    });
     const latestTag = String(release.tag_name || '').trim();
     const latestVer = latestTag.replace(/^v/i, '').split('-')[0];
     const currentVer = app.getVersion();
 
     if (!latestVer || compareSemver(latestVer, currentVer) <= 0) {
-      if (manual) {
-        dialog.showMessageBox(this.getMainWindow() || undefined, {
-          type: 'info',
-          title: 'Aplikasi Sudah Terbaru',
-          message: `Anda sudah menggunakan SLiMS Desktop versi terbaru (v${currentVer}).`,
-          buttons: ['OK']
-        });
-      }
-      return;
+      return false;
     }
 
     const zipAsset = (release.assets || []).find((a) => /\.zip$/i.test(a.name) && !/runtime/i.test(a.name));
@@ -285,7 +198,7 @@ class UpdaterService {
       if (manual) {
         throw new Error(`Rilis v${latestVer} ditemukan tetapi paket Portable (.zip) belum tersedia.`);
       }
-      return;
+      return false;
     }
 
     const choice = dialog.showMessageBoxSync(this.getMainWindow() || undefined, {
@@ -298,10 +211,11 @@ class UpdaterService {
       cancelId: 1
     });
 
-    if (choice !== 0) return;
+    if (choice !== 0) return true;
 
     this._installAccepted = true;
     await this.applyPortableZipFromUrl(zipAsset.browser_download_url, latestVer);
+    return true;
   }
 
   async applyPortableZipFromUrl(downloadUrl, targetVer) {
@@ -315,15 +229,18 @@ class UpdaterService {
     this._setProgress(`Mengunduh SLiMS Desktop v${targetVer}...`, 'Menghubungi server GitHub Releases...', 1);
 
     try {
-      await downloadFileWithProgress(downloadUrl, zipPath, (received, total) => {
-        const recMB = (received / (1024 * 1024)).toFixed(1);
-        const totMB = total ? (total / (1024 * 1024)).toFixed(1) : '?';
-        const pct = total ? (received / total) * 85 : 35;
-        this._setProgress(
-          `Mengunduh SLiMS Desktop v${targetVer}...`,
-          `${recMB} MB dari ${totMB} MB`,
-          pct
-        );
+      await downloadFile(downloadUrl, zipPath, {
+        userAgent: `SLiMS-Desktop-Updater/${app.getVersion()}`,
+        onProgress: (received, total) => {
+          const recMB = (received / (1024 * 1024)).toFixed(1);
+          const totMB = total ? (total / (1024 * 1024)).toFixed(1) : '?';
+          const pct = total ? (received / total) * 85 : 35;
+          this._setProgress(
+            `Mengunduh SLiMS Desktop v${targetVer}...`,
+            `${recMB} MB dari ${totMB} MB`,
+            pct
+          );
+        }
       });
 
       this._setProgress(
@@ -381,15 +298,7 @@ class UpdaterService {
     const currentVer = app.getVersion();
 
     if (!latestVer || compareSemver(latestVer, currentVer) <= 0) {
-      if (manual) {
-        dialog.showMessageBox(this.getMainWindow() || undefined, {
-          type: 'info',
-          title: 'Aplikasi Sudah Terbaru',
-          message: `Anda sudah menggunakan SLiMS Desktop versi terbaru (v${currentVer}).`,
-          buttons: ['OK']
-        });
-      }
-      return;
+      return false;
     }
 
     const choice = dialog.showMessageBoxSync(this.getMainWindow() || undefined, {
@@ -402,7 +311,7 @@ class UpdaterService {
       cancelId: 1
     });
 
-    if (choice !== 0) return;
+    if (choice !== 0) return true;
 
     this._installAccepted = true;
     this._openProgressWindow(`Memperbarui ke v${latestVer}`);
@@ -427,6 +336,7 @@ class UpdaterService {
     } finally {
       autoUpdater.removeListener('download-progress', onProgress);
     }
+    return true;
   }
 }
 

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -13,6 +14,7 @@ const { resolveAppPaths, initializeDataDirectories } = require('../src/services/
 const { findFreePort } = require('../src/services/ports');
 const DatabaseService = require('../src/services/database');
 const WebServerService = require('../src/services/webserver');
+const HotfixService = require('../src/services/hotfix');
 const { getLanIpv4Candidates } = require('../src/services/lan-info');
 const {
   safeRemoveDir,
@@ -78,12 +80,15 @@ function httpRequest(urlStr, options = {}, body = null, jar = null) {
 
 async function run() {
   const desktopDir = path.resolve(__dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, 'package.json'), 'utf8'));
+  const appVersion = String(pkg.version || '9.8.4').trim();
   const tmpData = path.join(desktopDir, '.tmp', 'smoke-data');
   if (fs.existsSync(tmpData)) fs.rmSync(tmpData, { recursive: true, force: true });
 
   const paths = resolveAppPaths({
     isPackaged: false,
     appDir: desktopDir,
+    appVersion,
     dataDirOverride: tmpData
   });
   initializeDataDirectories(paths);
@@ -91,20 +96,20 @@ async function run() {
   const dbPort = await findFreePort(33089);
   const httpPort = await findFreePort(18990);
 
-  const db = new DatabaseService(paths, { port: dbPort, appVersion: '9.8.1' });
+  const db = new DatabaseService(paths, { port: dbPort, appVersion });
   let web = new WebServerService(paths, { httpPort, dbPort, lanAccessEnabled: false });
 
   try {
-    console.log('[1/12] Starting MariaDB, initializing clean database, & running migrations...');
+    console.log('[1/13] Starting MariaDB, initializing clean database, & running migrations...');
     await db.start((s) => console.log('   DB:', s));
     assert.strictEqual(db.isFirstBoot, true, 'Expected first boot database initialization');
     const migRow = db.execSql("SELECT setting_value FROM setting WHERE setting_name='slims_desktop_schema_version';", 'slims').trim();
     assert.ok(migRow.includes('9.8.1'), `Expected 9.8.1 migration applied, got: ${migRow}`);
 
-    console.log('[2/12] Starting Apache + PHP 8.3 (local-only mode)...');
+    console.log('[2/13] Starting Apache + PHP 8.3 (local-only mode)...');
     await web.start((s) => console.log('   WEB:', s));
 
-    console.log('[3/12] Checking login page & CSRF token...');
+    console.log('[3/13] Checking login page & CSRF token...');
     const jar = new CookieJar();
     const loginPage = await httpRequest(`${web.baseUrl}/index.php?p=login`, {}, null, jar);
     assert.strictEqual(loginPage.statusCode, 200, 'Login page must return 200');
@@ -115,7 +120,7 @@ async function run() {
     const csrfName = csrfMatch[1].startsWith('_csrf_token_') ? csrfMatch[1] : csrfMatch[2];
     const csrfToken = csrfMatch[1].startsWith('_csrf_token_') ? csrfMatch[2] : csrfMatch[1];
 
-    console.log('[4/12] Authenticating as admin/admin...');
+    console.log('[4/13] Authenticating as admin/admin...');
     const form = new URLSearchParams({
       [csrfName]: csrfToken,
       userName: 'admin',
@@ -134,13 +139,13 @@ async function run() {
     const adminHtml = adminRes.body.toString('utf8');
     assert.ok(adminHtml.includes('logout.php'), 'Admin dashboard must contain logout.php');
 
-    console.log('[5/12] Verifying PEAR File_MARC module inside running Apache + PHP...');
+    console.log('[5/13] Verifying PEAR File_MARC module inside running Apache + PHP...');
     const marcRes = await httpRequest(`${web.baseUrl}/admin/modules/bibliography/marcexport.php`, {}, null, jar);
     assert.strictEqual(marcRes.statusCode, 200, 'MARC export endpoint must return 200');
     const marcHtml = marcRes.body.toString('utf8');
     assert.ok(!marcHtml.includes('packages need to be installed'), 'PEAR File_MARC must be detected as installed');
 
-    console.log('[6/12] Checking OPAC, Visitor Counter, and blocked /install...');
+    console.log('[6/13] Checking OPAC, Visitor Counter, and blocked /install...');
     const opacRes = await httpRequest(`${web.baseUrl}/index.php`);
     assert.strictEqual(opacRes.statusCode, 200, 'OPAC must return 200');
 
@@ -150,14 +155,14 @@ async function run() {
     const installRes = await httpRequest(`${web.baseUrl}/install/index.php`);
     assert.strictEqual(installRes.statusCode, 403, 'Direct /install access must be blocked (403)');
 
-    console.log('[7/12] Checking Minigalnano thumbnail cache writes into SLIMS_DATA_DIR...');
+    console.log('[7/13] Checking Minigalnano thumbnail cache writes into SLIMS_DATA_DIR...');
     const thumbRes = await httpRequest(`${web.baseUrl}/lib/minigalnano/createthumb.php?filename=images/default/image.png&width=120`);
     assert.strictEqual(thumbRes.statusCode, 200, 'Thumbnail endpoint must return 200');
     const cacheDir = path.join(paths.imagesDir, 'cache');
     const cachedFiles = fs.readdirSync(cacheDir);
     assert.ok(cachedFiles.length > 0, 'Expected cached thumbnail inside SLIMS_DATA_DIR/storage/images/cache');
 
-    console.log('[8/12] Verifying WiFi / LAN mode (OPAC + Visitor + /admin over LAN IP + QR Code)...');
+    console.log('[8/13] Verifying WiFi / LAN mode (OPAC + Visitor + /admin over LAN IP + QR Code)...');
     await web.stop();
     const lanPort = await findFreePort(18995, '0.0.0.0');
     web = new WebServerService(paths, {
@@ -207,13 +212,13 @@ async function run() {
     assert.strictEqual(lanAdminDash.statusCode, 200, 'LAN /admin/index.php must return 200');
     assert.ok(lanAdminDash.body.toString('utf8').includes('logout.php'), 'LAN /admin dashboard must pass session checksum and show logout.php');
 
-    console.log('[9/12] Checking mysqldump backup...');
+    console.log('[9/13] Checking mysqldump backup...');
     const dumpPath = path.join(paths.tempDir, 'smoke-dump.sql');
     await db.dumpDatabase(dumpPath);
     const dumpStat = fs.statSync(dumpPath);
     assert.ok(dumpStat.size > 10000, `Expected non-empty SQL dump, got ${dumpStat.size} bytes`);
 
-    console.log('[10/12] Verifying uninstall-app.ps1 sandbox (Keep-Data & Full-Delete modes)...');
+    console.log('[10/13] Verifying uninstall-app.ps1 sandbox (Keep-Data & Full-Delete modes)...');
     const uninstSandbox = path.join(desktopDir, '.tmp', 'uninstall-sandbox');
     if (fs.existsSync(uninstSandbox)) fs.rmSync(uninstSandbox, { recursive: true, force: true });
 
@@ -271,7 +276,7 @@ async function run() {
     assert.strictEqual(fs.existsSync(fullAppDir), false, 'Full-Delete mode must completely remove TargetDir including data/');
     fs.rmSync(uninstSandbox, { recursive: true, force: true });
 
-    console.log('[11/12] Verifying ASAR-safe portable staging cleanup & zip extraction...');
+    console.log('[11/13] Verifying ASAR-safe portable staging cleanup & zip extraction...');
     const updTempDir = path.join(desktopDir, '.tmp', 'updater-sandbox');
     safeRemoveDir(updTempDir);
     fs.mkdirSync(path.join(updTempDir, 'mpdf'), { recursive: true });
@@ -310,7 +315,7 @@ async function run() {
     );
     assert.strictEqual(safeRemoveDir(updTempDir), true, 'safeRemoveDir must remove updater sandbox cleanly');
 
-    console.log('[12/12] Verifying System search_engine default, importSampleData auto-index, & Bibliographic List fallback...');
+    console.log('[12/13] Verifying System search_engine default, importSampleData auto-index, & Bibliographic List fallback...');
     const sysCfgRes = await httpRequest(`${lanBase}/admin/modules/system/index.php`, {}, null, lanJar);
     assert.strictEqual(sysCfgRes.statusCode, 200, 'System Configuration page must return 200');
     const sysCfgHtml = sysCfgRes.body.toString('utf8');
@@ -350,7 +355,168 @@ async function run() {
     const restoredIdxCount = parseInt(db.execSql('SELECT COUNT(*) FROM search_biblio;', 'slims').trim(), 10);
     assert.strictEqual(restoredIdxCount, 15, 'ensureBiblioIndexPopulated must restore 15 search_biblio rows');
 
-    console.log(`ALL 12 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
+    console.log('[13/13] Verifying Hotfix OTA manifest, SHA-256 verification, slims-live patch, opcache clear, & SQL migration...');
+    const hfSandbox = path.join(desktopDir, '.tmp', 'hotfix-sandbox');
+    safeRemoveDir(hfSandbox);
+    const hfBaseSlims = path.join(hfSandbox, 'resources-slims');
+    const hfData = path.join(hfSandbox, 'data');
+    const hfServeDir = path.join(hfSandbox, 'remote');
+    fs.mkdirSync(path.join(hfBaseSlims, 'admin'), { recursive: true });
+    fs.mkdirSync(path.join(hfServeDir, 'packages'), { recursive: true });
+    fs.writeFileSync(path.join(hfBaseSlims, 'sysconfig.inc.php'), '<?php // base');
+    fs.writeFileSync(path.join(hfBaseSlims, 'admin', 'buggy.php'), '<?php echo "old";');
+    fs.writeFileSync(path.join(hfBaseSlims, 'obsolete.php'), 'remove-me');
+
+    const hfPaths = resolveAppPaths({
+      isPackaged: false,
+      appDir: desktopDir,
+      appVersion,
+      slimsRootOverride: hfBaseSlims,
+      dataDirOverride: hfData,
+      enableSlimsLive: true
+    });
+    initializeDataDirectories(hfPaths);
+    fs.mkdirSync(path.join(hfPaths.slimsLiveRoot, '9.8.0'), { recursive: true });
+    fs.writeFileSync(path.join(hfPaths.slimsLiveRoot, '9.8.0', 'old.php'), 'stale');
+    fs.mkdirSync(hfPaths.opcacheDir, { recursive: true });
+    fs.writeFileSync(path.join(hfPaths.opcacheDir, 'stale.bin'), 'stale-opcache');
+
+    // Build mock hotfix r1 zip + SQL migration
+    const hfZipName = `hotfix-${appVersion}-r1.zip`;
+    const hfZipPath = path.join(hfServeDir, 'packages', hfZipName);
+    const hfZip = new AdmZip();
+    hfZip.addFile('slims/admin/buggy.php', Buffer.from('<?php echo "patched-r1";'));
+    hfZip.addFile(
+      `migrations/${appVersion}-r1-smoke.sql`,
+      Buffer.from("INSERT INTO setting (setting_name, setting_value) VALUES ('slims_hotfix_smoke', 's:2:\"ok\";') ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value);")
+    );
+    hfZip.addFile('hotfix-meta.json', Buffer.from(JSON.stringify({
+      baseVersion: appVersion,
+      revision: 1,
+      commit: 'abc1234',
+      message: 'Fix buggy.php',
+      deleteFiles: ['obsolete.php']
+    })));
+    hfZip.writeZip(hfZipPath);
+    const hfSha = crypto.createHash('sha256').update(fs.readFileSync(hfZipPath)).digest('hex');
+
+    const hfManifest = {
+      schemaVersion: 1,
+      latestBaseVersion: appVersion,
+      versions: {
+        [appVersion]: {
+          baseVersion: appVersion,
+          revision: 1,
+          commit: 'abc1234',
+          message: 'Fix buggy.php',
+          file: `packages/${hfZipName}`,
+          sha256: hfSha
+        }
+      }
+    };
+    fs.writeFileSync(path.join(hfServeDir, 'hotfix-manifest.json'), JSON.stringify(hfManifest), 'utf8');
+
+    const hfServerPort = await findFreePort(18998, '127.0.0.1');
+    const hfHttpServer = http.createServer((req, res) => {
+      const cleanPath = (req.url || '/').split('?')[0].replace(/^\/+/, '');
+      const target = path.join(hfServeDir, cleanPath);
+      if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+        res.statusCode = 404;
+        return res.end('Not found');
+      }
+      res.statusCode = 200;
+      fs.createReadStream(target).pipe(res);
+    });
+    await new Promise((resolve) => hfHttpServer.listen(hfServerPort, '127.0.0.1', resolve));
+
+    try {
+      let webStoppedCount = 0;
+      let webStartedCount = 0;
+      let reloadedCount = 0;
+      const hfService = new HotfixService(hfPaths, {
+        appVersion,
+        manifestUrl: `http://127.0.0.1:${hfServerPort}/hotfix-manifest.json`,
+        baseRawUrl: `http://127.0.0.1:${hfServerPort}/`,
+        getDbService: () => db,
+        stopWebServer: async () => { webStoppedCount++; },
+        startWebServer: async () => { webStartedCount++; },
+        reloadWindows: () => { reloadedCount++; }
+      });
+
+      hfService.cleanupStaleHotfixes();
+      assert.strictEqual(fs.existsSync(path.join(hfPaths.slimsLiveRoot, '9.8.0')), false, 'Stale slims-live version folder must be removed');
+      assert.strictEqual(fs.existsSync(path.join(hfPaths.opcacheDir, 'stale.bin')), false, 'Opcache must be cleared when appVersion changes');
+
+      // Check manifest & apply r1 live
+      const check1 = await hfService.checkManifest();
+      assert.strictEqual(check1.available, true, 'Hotfix r1 must be detected');
+      const staged1 = await hfService.downloadAndStage(check1.entry);
+      fs.writeFileSync(path.join(hfPaths.opcacheDir, 'before-r1.bin'), 'old');
+      await hfService.applyHotfixLive(staged1.stagedDir, staged1.zipPath, staged1.meta);
+
+      assert.strictEqual(webStoppedCount, 1, 'stopWebServer must be called once');
+      assert.strictEqual(webStartedCount, 1, 'startWebServer must be called once');
+      assert.strictEqual(reloadedCount, 1, 'reloadWindows must be called once');
+      assert.strictEqual(fs.existsSync(path.join(hfPaths.opcacheDir, 'before-r1.bin')), false, 'Opcache must be cleared after live hotfix');
+
+      const liveRoot = path.join(hfPaths.slimsLiveRoot, appVersion);
+      assert.strictEqual(hfPaths.slimsRoot, liveRoot, 'paths.slimsRoot must switch to slims-live/<version>');
+      assert.strictEqual(fs.readFileSync(path.join(liveRoot, 'admin', 'buggy.php'), 'utf8'), '<?php echo "patched-r1";');
+      assert.strictEqual(fs.existsSync(path.join(liveRoot, 'obsolete.php')), false, 'deleteFiles entry must be deleted');
+
+      const hfSqlCheck = db.execSql("SELECT setting_value FROM setting WHERE setting_name='slims_hotfix_smoke';", 'slims').trim();
+      assert.ok(hfSqlCheck.includes('ok'), `Expected hotfix SQL migration to run, got: ${hfSqlCheck}`);
+
+      // Verify SHA-256 tamper protection on r2
+      hfManifest.versions[appVersion].revision = 2;
+      hfManifest.versions[appVersion].sha256 = '0'.repeat(64);
+      await assert.rejects(
+        () => hfService.downloadAndStage(hfManifest.versions[appVersion]),
+        /SHA-256/i,
+        'Tampered/mismatched SHA-256 zip must be rejected'
+      );
+
+      // Verify next-boot pending hotfix r2 & resolveAppPaths reuse
+      const hfZip2Name = `hotfix-${appVersion}-r2.zip`;
+      const hfZip2Path = path.join(hfServeDir, 'packages', hfZip2Name);
+      const hfZip2 = new AdmZip();
+      hfZip2.addFile('slims/admin/buggy.php', Buffer.from('<?php echo "patched-r2";'));
+      hfZip2.addFile('hotfix-meta.json', Buffer.from(JSON.stringify({
+        baseVersion: appVersion,
+        revision: 2,
+        commit: 'def5678',
+        message: 'Patch r2',
+        deleteFiles: []
+      })));
+      hfZip2.writeZip(hfZip2Path);
+      hfManifest.versions[appVersion].file = `packages/${hfZip2Name}`;
+      hfManifest.versions[appVersion].sha256 = crypto.createHash('sha256').update(fs.readFileSync(hfZip2Path)).digest('hex');
+
+      const staged2 = await hfService.downloadAndStage(hfManifest.versions[appVersion]);
+      hfService.writeState({
+        ...hfService.readState(),
+        pending: { stagedDir: staged2.stagedDir, zipPath: staged2.zipPath, meta: staged2.meta, revision: 2 }
+      });
+      const appliedPending = await hfService.applyPendingIfAny(db);
+      assert.strictEqual(appliedPending, true, 'Pending hotfix r2 must apply on startup');
+      assert.strictEqual(fs.readFileSync(path.join(liveRoot, 'admin', 'buggy.php'), 'utf8'), '<?php echo "patched-r2";');
+
+      // Re-resolving paths with enableSlimsLive must automatically pick slims-live/<version>
+      const reResolved = resolveAppPaths({
+        isPackaged: false,
+        appDir: desktopDir,
+        appVersion,
+        slimsRootOverride: hfBaseSlims,
+        dataDirOverride: hfData,
+        enableSlimsLive: true
+      });
+      assert.strictEqual(reResolved.slimsRoot, liveRoot, 'resolveAppPaths must boot directly from slims-live when hotfix is active');
+    } finally {
+      await new Promise((resolve) => hfHttpServer.close(resolve));
+      safeRemoveDir(hfSandbox);
+    }
+
+    console.log(`ALL 13 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
   } finally {
     console.log('Stopping services...');
     await web.stop();

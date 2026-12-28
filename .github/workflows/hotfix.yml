@@ -1,0 +1,142 @@
+name: CI & Auto-Hotfix Channel
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+concurrency:
+  group: hotfix-channel-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-publish-hotfix:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout full history & tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Electron & dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Fetch existing hotfix-channel manifest (if present)
+        shell: pwsh
+        run: |
+          $prevDir = "desktop/.tmp/channel-prev"
+          if (Test-Path $prevDir) { Remove-Item $prevDir -Recurse -Force }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          git ls-remote --exit-code --heads origin hotfix-channel *> $null
+          $hasChannel = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($hasChannel) {
+            git clone --depth 1 --branch hotfix-channel --single-branch "https://github.com/${{ github.repository }}.git" $prevDir
+            Write-Host "Loaded existing hotfix-channel state."
+          } else {
+            New-Item -ItemType Directory -Force -Path $prevDir | Out-Null
+            Write-Host "No existing hotfix-channel branch yet; will initialize on first hotfix."
+          }
+
+      - name: Evaluate changes since last release tag
+        id: plan
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          node scripts/build-hotfix.js --dry-run --manifest ".tmp/channel-prev/hotfix-manifest.json" --github-output "$env:GITHUB_OUTPUT"
+
+      - name: Fetch pre-packaged Windows runtime cache
+        if: steps.plan.outputs.status != 'skipped_release_commit' && steps.plan.outputs.status != 'skipped_already_published'
+        working-directory: desktop
+        shell: pwsh
+        run: ./scripts/prepare-runtime.ps1 -FromReleaseCache
+
+      - name: Generate 256x256 application icons
+        if: steps.plan.outputs.status != 'skipped_release_commit' && steps.plan.outputs.status != 'skipped_already_published'
+        working-directory: desktop
+        shell: pwsh
+        run: ./runtime/php/php.exe -d extension_dir=./runtime/php/ext -d extension=gd scripts/generate-icon.php
+
+      - name: Run automated end-to-end smoke test
+        if: steps.plan.outputs.status != 'skipped_release_commit' && steps.plan.outputs.status != 'skipped_already_published'
+        working-directory: desktop
+        run: node scripts/smoke-test.js
+
+      - name: Build and publish lightweight hotfix package to hotfix-channel
+        if: github.event_name != 'pull_request' && steps.plan.outputs.should_publish == 'true'
+        working-directory: desktop
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $outDir = Join-Path (Get-Location) ".tmp/hotfix-out"
+          node scripts/build-hotfix.js --out-dir $outDir --manifest ".tmp/channel-prev/hotfix-manifest.json"
+
+          $stageRepo = Join-Path (Get-Location) ".tmp/hotfix-publish-repo"
+          if (Test-Path $stageRepo) { Remove-Item $stageRepo -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path (Join-Path $stageRepo "packages") | Out-Null
+
+          $prevPkgDir = Join-Path (Get-Location) ".tmp/channel-prev/packages"
+          $baseVer = "${{ steps.plan.outputs.base_version }}"
+          if (Test-Path $prevPkgDir) {
+            Get-ChildItem $prevPkgDir -Filter "*.zip" | Where-Object {
+              $_.Name -notlike "hotfix-$baseVer-r*.zip"
+            } | ForEach-Object {
+              Copy-Item $_.FullName (Join-Path $stageRepo "packages\$($_.Name)") -Force
+            }
+          }
+
+          Copy-Item (Join-Path $outDir "hotfix-manifest.json") (Join-Path $stageRepo "hotfix-manifest.json") -Force
+          Copy-Item (Join-Path $outDir "packages\*.zip") (Join-Path $stageRepo "packages") -Force
+
+          Set-Location $stageRepo
+          git init -b hotfix-channel
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          $shortSha = "${{ steps.plan.outputs.head_sha }}".Substring(0, 7)
+          $rev = "${{ steps.plan.outputs.revision }}"
+          git commit -m "hotfix: v$baseVer r$rev ($shortSha)"
+
+          $remoteUrl = "https://x-access-token:$($env:GH_TOKEN)@github.com/${{ github.repository }}.git"
+          git push --force $remoteUrl HEAD:refs/heads/hotfix-channel
+          if ($LASTEXITCODE -ne 0) { throw "Failed to push hotfix-channel branch" }
+
+      - name: Write workflow summary
+        if: always()
+        shell: pwsh
+        run: |
+          $status = "${{ steps.plan.outputs.status }}"
+          $reason = "${{ steps.plan.outputs.reason }}"
+          $shouldPub = "${{ steps.plan.outputs.should_publish }}"
+          $baseVer = "${{ steps.plan.outputs.base_version }}"
+          $rev = "${{ steps.plan.outputs.revision }}"
+          $zipFile = "${{ steps.plan.outputs.zip_file }}"
+
+          $lines = @(
+            "### SLiMS Desktop CI & Hotfix Status",
+            "- **Status:** ``$status``",
+            "- **Detail:** $reason"
+          )
+          if ("${{ github.event_name }}" -ne "pull_request" -and $shouldPub -eq "true") {
+            $lines += "- **Published Package:** ``$zipFile`` (base ``v$baseVer``, revision ``#$rev``) -> branch ``hotfix-channel``"
+          }
+          $lines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

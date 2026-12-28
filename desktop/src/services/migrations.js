@@ -20,17 +20,16 @@ function compareSemver(a, b) {
   return 0;
 }
 
-async function runPendingMigrations(paths, dbService, targetAppVersion, onStatus = () => {}) {
-  const migrationsDir = paths.migrationsRoot;
+function readInitMeta(initMarkerPath) {
   let meta = {
     initializedAt: new Date().toISOString(),
     version: '9.8.0',
     appliedMigrations: []
   };
 
-  if (fs.existsSync(paths.initMarker)) {
+  if (fs.existsSync(initMarkerPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(paths.initMarker, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(initMarkerPath, 'utf8'));
       meta = {
         ...meta,
         ...parsed,
@@ -40,6 +39,17 @@ async function runPendingMigrations(paths, dbService, targetAppVersion, onStatus
       // Keep default metadata if corrupted
     }
   }
+
+  return meta;
+}
+
+function writeInitMeta(initMarkerPath, meta) {
+  fs.writeFileSync(initMarkerPath, JSON.stringify(meta, null, 2), 'utf8');
+}
+
+async function runPendingMigrations(paths, dbService, targetAppVersion, onStatus = () => {}) {
+  const migrationsDir = paths.migrationsRoot;
+  const meta = readInitMeta(paths.initMarker);
 
   const currentDbVersion = meta.version || '9.8.0';
   const appliedSet = new Set(meta.appliedMigrations);
@@ -66,13 +76,63 @@ async function runPendingMigrations(paths, dbService, targetAppVersion, onStatus
         newlyApplied.push(item.file);
       }
     }
+
+    const hotfixesDir = path.join(migrationsDir, 'hotfixes');
+    if (fs.existsSync(hotfixesDir)) {
+      const hotfixFiles = fs.readdirSync(hotfixesDir)
+        .filter((f) => f.toLowerCase().endsWith('.sql'))
+        .sort()
+        .map((f) => ({
+          key: `hotfixes/${f}`,
+          verMatch: f.match(/^(\d+\.\d+\.\d+)/),
+          fullPath: path.join(hotfixesDir, f)
+        }));
+
+      for (const item of hotfixFiles) {
+        const ver = item.verMatch ? item.verMatch[1] : null;
+        const isWithinAppTarget = !ver || !targetAppVersion || compareSemver(ver, targetAppVersion) <= 0;
+        if (!appliedSet.has(item.key) && isWithinAppTarget) {
+          onStatus(`Menjalankan migrasi hotfix database (${path.basename(item.fullPath)})...`);
+          await dbService.importSqlFile(item.fullPath);
+          appliedSet.add(item.key);
+          newlyApplied.push(item.key);
+        }
+      }
+    }
   }
 
   if (newlyApplied.length > 0 || (targetAppVersion && compareSemver(targetAppVersion, currentDbVersion) > 0)) {
     meta.version = targetAppVersion || currentDbVersion;
     meta.appliedMigrations = Array.from(appliedSet);
     meta.lastMigratedAt = new Date().toISOString();
-    fs.writeFileSync(paths.initMarker, JSON.stringify(meta, null, 2), 'utf8');
+    writeInitMeta(paths.initMarker, meta);
+  }
+
+  return newlyApplied;
+}
+
+async function applyHotfixMigrationFiles(paths, dbService, sqlFiles, onStatus = () => {}) {
+  if (!Array.isArray(sqlFiles) || sqlFiles.length === 0) return [];
+
+  const meta = readInitMeta(paths.initMarker);
+  const appliedSet = new Set(meta.appliedMigrations);
+  const newlyApplied = [];
+
+  for (const sqlPath of sqlFiles) {
+    if (!sqlPath || !fs.existsSync(sqlPath)) continue;
+    const key = `hotfixes/${path.basename(sqlPath)}`;
+    if (appliedSet.has(key)) continue;
+
+    onStatus(`Menjalankan migrasi database (${path.basename(sqlPath)})...`);
+    await dbService.importSqlFile(sqlPath);
+    appliedSet.add(key);
+    newlyApplied.push(key);
+  }
+
+  if (newlyApplied.length > 0) {
+    meta.appliedMigrations = Array.from(appliedSet);
+    meta.lastMigratedAt = new Date().toISOString();
+    writeInitMeta(paths.initMarker, meta);
   }
 
   return newlyApplied;
@@ -81,5 +141,6 @@ async function runPendingMigrations(paths, dbService, targetAppVersion, onStatus
 module.exports = {
   normalizeVersion,
   compareSemver,
-  runPendingMigrations
+  runPendingMigrations,
+  applyHotfixMigrationFiles
 };

@@ -38,9 +38,9 @@ function resolveAppPaths(options = {}) {
   const appDir = options.appDir || path.resolve(__dirname, '..', '..');
   const resourcesRoot = isPackaged ? process.resourcesPath : appDir;
 
-  const slimsRoot = isPackaged
-    ? path.join(resourcesRoot, 'slims')
-    : path.resolve(appDir, '..');
+  const baseSlimsRoot = options.slimsRootOverride
+    ? path.resolve(options.slimsRootOverride)
+    : (isPackaged ? path.join(resourcesRoot, 'slims') : path.resolve(appDir, '..'));
 
   const runtimeRoot = path.join(resourcesRoot, 'runtime');
   const migrationsRoot = path.join(resourcesRoot, 'migrations');
@@ -75,12 +75,43 @@ function resolveAppPaths(options = {}) {
     dataRoot = path.join(localAppData, 'SLiMS-Desktop');
   }
 
+  const hotfixDir = path.join(dataRoot, 'hotfix');
+  const hotfixStatePath = path.join(hotfixDir, 'state.json');
+  const slimsLiveRoot = path.join(dataRoot, 'slims-live');
+  const tempDir = path.join(dataRoot, 'temp');
+  const opcacheDir = path.join(tempDir, 'opcache');
+
+  let slimsRoot = baseSlimsRoot;
+  const appVersion = options.appVersion ? String(options.appVersion).trim() : '';
+  const useSlimsLive = options.enableSlimsLive !== undefined ? Boolean(options.enableSlimsLive) : isPackaged;
+  if (useSlimsLive && appVersion && fs.existsSync(hotfixStatePath)) {
+    try {
+      const state = JSON.parse(fs.readFileSync(hotfixStatePath, 'utf8'));
+      const candidateLive = path.join(slimsLiveRoot, appVersion);
+      if (
+        state &&
+        state.baseVersion === appVersion &&
+        Number(state.appliedRevision || 0) > 0 &&
+        fs.existsSync(path.join(candidateLive, 'sysconfig.inc.php'))
+      ) {
+        slimsRoot = candidateLive;
+      }
+    } catch {
+      // Ignore malformed hotfix state and fall back to bundled slimsRoot
+    }
+  }
+
   const dirs = {
     isPackaged,
     isPortable,
     exeDir,
     appDir,
+    appVersion,
+    baseSlimsRoot,
     slimsRoot,
+    slimsLiveRoot,
+    hotfixDir,
+    hotfixStatePath,
     runtimeRoot,
     migrationsRoot,
     portableUpdateScriptPath,
@@ -100,7 +131,8 @@ function resolveAppPaths(options = {}) {
     configDir: path.join(dataRoot, 'config'),
     sessionsDir: path.join(dataRoot, 'sessions'),
     logsDir: path.join(dataRoot, 'logs'),
-    tempDir: path.join(dataRoot, 'temp'),
+    tempDir,
+    opcacheDir,
     runtimeConfDir: path.join(dataRoot, 'runtime-conf'),
     initMarker: path.join(dataRoot, '.slims_initialized'),
     credentialHintDismissedMarker: path.join(dataRoot, '.credential_hint_dismissed')

@@ -12,6 +12,7 @@ const WebServerService = require('./services/webserver');
 const WindowManager = require('./services/windows');
 const { LanInfoService } = require('./services/lan-info');
 const UpdaterService = require('./services/updater');
+const HotfixService = require('./services/hotfix');
 const UninstallerService = require('./services/uninstaller');
 const { createFullBackup, restoreBackup } = require('./services/backup');
 
@@ -23,6 +24,7 @@ let dbService = null;
 let webService = null;
 let windowManager = null;
 let lanInfoService = null;
+let hotfixService = null;
 let updaterService = null;
 let uninstallerService = null;
 let isShuttingDown = false;
@@ -285,6 +287,13 @@ async function startServices(onStatus) {
     appVersion: app.getVersion()
   });
   await dbService.start(onStatus);
+  if (hotfixService) {
+    try {
+      await hotfixService.applyPendingIfAny(dbService, onStatus);
+    } catch (err) {
+      await writeStartupLog(err);
+    }
+  }
   await startWebServerOnly(onStatus);
 }
 
@@ -380,7 +389,8 @@ async function writeStartupLog(err) {
 app.whenReady().then(async () => {
   paths = resolveAppPaths({
     isPackaged: app.isPackaged,
-    appDir: app.getAppPath()
+    appDir: app.getAppPath(),
+    appVersion: app.getVersion()
   });
   initializeDataDirectories(paths);
 
@@ -394,8 +404,46 @@ app.whenReady().then(async () => {
   });
   lanInfoService.registerIpc();
 
+  let hotfixPrevUrl = '';
+  hotfixService = new HotfixService(paths, {
+    appVersion: app.getVersion(),
+    getMainWindow: () => BrowserWindow.getFocusedWindow() || windowManager.mainWin,
+    getDbService: () => dbService,
+    stopWebServer: async () => {
+      hotfixPrevUrl = webService ? webService.baseUrl : '';
+      if (webService) {
+        await webService.stop();
+        webService = null;
+      }
+    },
+    startWebServer: async () => {
+      await startWebServerOnly(() => {});
+      if (hotfixPrevUrl && webService && webService.baseUrl !== hotfixPrevUrl) {
+        for (const win of [windowManager.mainWin, windowManager.opacWin, windowManager.visitorWin]) {
+          if (win && !win.isDestroyed()) {
+            const currentUrl = win.webContents.getURL() || '';
+            const nextUrl = currentUrl.startsWith(hotfixPrevUrl)
+              ? webService.baseUrl + currentUrl.slice(hotfixPrevUrl.length)
+              : `${webService.baseUrl}/index.php?p=login`;
+            win.loadURL(nextUrl);
+          }
+        }
+      }
+    },
+    reloadWindows: () => {
+      if (windowManager) {
+        if (!hotfixPrevUrl || (webService && webService.baseUrl === hotfixPrevUrl)) {
+          windowManager.reloadAllWindows();
+        }
+        lanInfoService.refreshIfOpen();
+      }
+    }
+  });
+  hotfixService.cleanupStaleHotfixes();
+
   updaterService = new UpdaterService(paths, {
     getMainWindow: () => BrowserWindow.getFocusedWindow() || windowManager.mainWin,
+    hotfixService,
     prepareForInstall: async () => {
       isShuttingDown = true;
       if (windowManager) windowManager.closeSecondaryWindows();
