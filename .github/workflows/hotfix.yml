@@ -46,10 +46,12 @@ jobs:
           $ErrorActionPreference = "Continue"
           git ls-remote --exit-code --heads origin hotfix-channel *> $null
           $hasChannel = ($LASTEXITCODE -eq 0)
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = $prevEap
 
           if ($hasChannel) {
             git clone --depth 1 --branch hotfix-channel --single-branch "https://github.com/${{ github.repository }}.git" $prevDir
+            if ($LASTEXITCODE -ne 0) { throw "Failed to clone hotfix-channel branch" }
             Write-Host "Loaded existing hotfix-channel state."
           } else {
             New-Item -ItemType Directory -Force -Path $prevDir | Out-Null
