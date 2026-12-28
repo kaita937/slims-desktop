@@ -34,7 +34,24 @@ if (basename($_SERVER['PHP_SELF']) == basename(__FILE__)) {
 <div class="menuBox adminHome">
     <div class="menuBoxInner">
         <div class="per_title">
-            <h2><?php echo __('Library Administration'); ?></h2>
+            <h2>
+                <?php echo __('Library Administration'); ?>
+                <?php if (defined('SLIMS_DESKTOP') && SLIMS_DESKTOP): ?>
+                    <?php
+                    $hfRev = 0;
+                    $hfStateFile = (defined('SLIMS_DATA_DIR') && SLIMS_DATA_DIR !== '') ? SLIMS_DATA_DIR . 'hotfix' . DIRECTORY_SEPARATOR . 'state.json' : '';
+                    if ($hfStateFile !== '' && is_file($hfStateFile)) {
+                        $hfJson = @json_decode((string)@file_get_contents($hfStateFile), true);
+                        if (is_array($hfJson) && !empty($hfJson['appliedRevision'])) {
+                            $hfRev = (int)$hfJson['appliedRevision'];
+                        }
+                    }
+                    ?>
+                    <small class="badge badge-success ml-2" id="slims-desktop-hotfix-badge" style="font-size: 0.65rem; vertical-align: middle;">
+                        <?= $hfRev > 0 ? 'SLiMS Desktop &bull; Hotfix #' . $hfRev : 'SLiMS Desktop' ?>
+                    </small>
+                <?php endif; ?>
+            </h2>
         </div>
     </div>
 </div>
@@ -455,7 +472,7 @@ if (basename($_SERVER['PHP_SELF']) == basename(__FILE__)) {
             <?php endif; ?>
         <?php endif; ?>
 
-        <?php if ((int) $_SESSION['uid'] === 1) : ?>
+        <?php if ((int) $_SESSION['uid'] === 1 && (!defined('SLIMS_DESKTOP') || !SLIMS_DESKTOP)) : ?>
         // get lastest release
         fetch('https://api.github.com/repos/slims/slims9_bulian/releases/latest')
             .then(res => res.json())
