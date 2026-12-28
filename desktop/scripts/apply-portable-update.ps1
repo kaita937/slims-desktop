@@ -79,10 +79,30 @@ if (-not (Test-Path $flagFile)) {
     Set-Content -Path $flagFile -Value "portable" -NoNewline
 }
 
-# 3. Cleanup staging files
+# 3. Cleanup staging files (and any older interrupted portable-staged-* / portable-update-* leftovers)
 try {
-    if (Test-Path $StageDir) { Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue }
-    if ($ZipPath -and (Test-Path $ZipPath)) { Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $StageDir) {
+        Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path $StageDir) {
+            & cmd.exe /d /c "rmdir /s /q `"$StageDir`"" *> $null
+        }
+    }
+    if ($ZipPath -and (Test-Path $ZipPath)) {
+        Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
+    }
+    $TempParent = Split-Path -Parent $StageDir
+    if ($TempParent -and (Test-Path $TempParent)) {
+        Get-ChildItem -Path $TempParent -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -like "portable-staged-*" -or $_.Name -like "portable-update-*.zip" -or $_.Name -like "portable-update-*.part"
+        } | ForEach-Object {
+            if ($_.PSIsContainer) {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                if (Test-Path $_.FullName) { & cmd.exe /d /c "rmdir /s /q `"$($_.FullName)`"" *> $null }
+            } else {
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 } catch {}
 
 # 4. Relaunch updated SLiMS Desktop.exe

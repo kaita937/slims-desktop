@@ -35,6 +35,11 @@ class WebServerService {
   }
 
   writeConfigs() {
+    const opcacheDir = path.join(this.paths.tempDir, 'opcache');
+    if (!fs.existsSync(opcacheDir)) {
+      fs.mkdirSync(opcacheDir, { recursive: true });
+    }
+
     const caBundlePath = path.join(this.paths.phpDir, 'extras', 'ssl', 'cacert.pem');
     const hasCa = fs.existsSync(caBundlePath);
     const posixCa = toPosixPath(caBundlePath);

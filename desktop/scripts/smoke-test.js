@@ -7,11 +7,18 @@ const http = require('http');
 const path = require('path');
 const QRCode = require('qrcode');
 
+const AdmZip = require('adm-zip');
+
 const { resolveAppPaths, initializeDataDirectories } = require('../src/services/paths');
 const { findFreePort } = require('../src/services/ports');
 const DatabaseService = require('../src/services/database');
 const WebServerService = require('../src/services/webserver');
 const { getLanIpv4Candidates } = require('../src/services/lan-info');
+const {
+  safeRemoveDir,
+  cleanupStalePortableTempFiles,
+  extractZipFast
+} = require('../src/services/portable-fs');
 
 class CookieJar {
   constructor() {
@@ -264,7 +271,46 @@ async function run() {
     assert.strictEqual(fs.existsSync(fullAppDir), false, 'Full-Delete mode must completely remove TargetDir including data/');
     fs.rmSync(uninstSandbox, { recursive: true, force: true });
 
-    console.log(`ALL 10 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
+    console.log('[11/11] Verifying ASAR-safe portable staging cleanup & zip extraction...');
+    const updTempDir = path.join(desktopDir, '.tmp', 'updater-sandbox');
+    safeRemoveDir(updTempDir);
+    fs.mkdirSync(path.join(updTempDir, 'mpdf'), { recursive: true });
+    fs.writeFileSync(path.join(updTempDir, 'mpdf', 'keep.txt'), 'keep');
+    const staleStage = path.join(updTempDir, 'portable-staged-9.8.2');
+    fs.mkdirSync(path.join(staleStage, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(staleStage, 'resources', 'app.asar'), 'stale-asar');
+    const staleZip = path.join(updTempDir, 'portable-update-9.8.2.zip');
+    fs.writeFileSync(staleZip, 'stale-zip');
+    const stalePart = path.join(updTempDir, 'portable-update-9.8.3-1.zip.part');
+    fs.writeFileSync(stalePart, 'stale-part');
+
+    const cleanupRes = cleanupStalePortableTempFiles(updTempDir);
+    assert.strictEqual(fs.existsSync(staleStage), false, 'cleanupStalePortableTempFiles must remove portable-staged-* dir with app.asar');
+    assert.strictEqual(fs.existsSync(staleZip), false, 'cleanupStalePortableTempFiles must remove portable-update-*.zip');
+    assert.strictEqual(fs.existsSync(stalePart), false, 'cleanupStalePortableTempFiles must remove portable-update-*.part');
+    assert.strictEqual(fs.existsSync(path.join(updTempDir, 'mpdf', 'keep.txt')), true, 'cleanupStalePortableTempFiles must preserve non-updater temp files');
+    assert.strictEqual(cleanupRes.failed.length, 0, 'Expected zero cleanup failures');
+
+    // Also test extractZipFast replacing a pre-existing directory containing resources/app.asar
+    const testZipPath = path.join(updTempDir, 'mock-release.zip');
+    const targetStageDir = path.join(updTempDir, 'portable staged target');
+    fs.mkdirSync(path.join(targetStageDir, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(targetStageDir, 'resources', 'app.asar'), 'old-asar-should-be-replaced');
+
+    const z = new AdmZip();
+    z.addFile('SLiMS Desktop.exe', Buffer.from('new-exe'));
+    z.addFile('resources/app.asar', Buffer.from('new-asar-content'));
+    z.writeZip(testZipPath);
+
+    await extractZipFast(testZipPath, targetStageDir);
+    assert.strictEqual(
+      fs.readFileSync(path.join(targetStageDir, 'resources', 'app.asar'), 'utf8'),
+      'new-asar-content',
+      'extractZipFast must cleanly overwrite stale staging directory containing resources/app.asar'
+    );
+    assert.strictEqual(safeRemoveDir(updTempDir), true, 'safeRemoveDir must remove updater sandbox cleanly');
+
+    console.log(`ALL 11 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
   } finally {
     console.log('Stopping services...');
     await web.stop();

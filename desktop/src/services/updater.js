@@ -4,9 +4,16 @@ const fs = require('fs');
 const https = require('https');
 const os = require('os');
 const path = require('path');
-const { spawn, execFile } = require('child_process');
+const { spawn } = require('child_process');
 const { app, BrowserWindow, dialog } = require('electron');
 const { compareSemver } = require('./migrations');
+const {
+  rawFs,
+  safeRemoveFile,
+  safeRemoveDir,
+  cleanupStalePortableTempFiles,
+  extractZipFast
+} = require('./portable-fs');
 
 const GITHUB_OWNER = 'kaita937';
 const GITHUB_REPO = 'slims-desktop';
@@ -47,9 +54,21 @@ function httpsGetJson(urlStr) {
 }
 
 function downloadFileWithProgress(urlStr, destPath, onProgress = () => {}) {
+  const partPath = `${destPath}.part`;
+  safeRemoveFile(destPath);
+  safeRemoveFile(partPath);
+
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      safeRemoveFile(partPath);
+      reject(err);
+    };
+
     const follow = (targetUrl, redirects = 0) => {
-      if (redirects > 6) return reject(new Error('Terlalu banyak redirect unduhan'));
+      if (redirects > 6) return fail(new Error('Terlalu banyak redirect unduhan'));
 
       const req = https.get(targetUrl, {
         headers: { 'User-Agent': `SLiMS-Desktop-Updater/${app.getVersion()}` },
@@ -62,58 +81,56 @@ function downloadFileWithProgress(urlStr, destPath, onProgress = () => {}) {
         }
         if (res.statusCode !== 200) {
           res.resume();
-          return reject(new Error(`Gagal mengunduh paket (HTTP ${res.statusCode})`));
+          return fail(new Error(`Gagal mengunduh paket (HTTP ${res.statusCode})`));
         }
 
         const totalBytes = parseInt(res.headers['content-length'] || '0', 10) || 0;
         let receivedBytes = 0;
-        const fileStream = fs.createWriteStream(destPath);
+        const fileStream = rawFs.createWriteStream(partPath);
 
         res.on('data', (chunk) => {
           receivedBytes += chunk.length;
           onProgress(receivedBytes, totalBytes);
         });
 
+        res.on('error', (err) => {
+          fileStream.destroy();
+          fail(err);
+        });
+
         res.pipe(fileStream);
 
         fileStream.on('finish', () => {
-          fileStream.close(() => resolve(destPath));
+          fileStream.close((closeErr) => {
+            if (closeErr) return fail(closeErr);
+            if (totalBytes > 0 && receivedBytes < totalBytes) {
+              return fail(new Error(`Unduhan terputus (${receivedBytes} dari ${totalBytes} byte)`));
+            }
+            try {
+              safeRemoveFile(destPath);
+              rawFs.renameSync(partPath, destPath);
+              settled = true;
+              resolve(destPath);
+            } catch (renameErr) {
+              fail(renameErr);
+            }
+          });
         });
 
         fileStream.on('error', (err) => {
           res.destroy();
-          reject(err);
+          fail(err);
         });
       });
 
-      req.on('error', reject);
+      req.on('error', fail);
       req.on('timeout', () => {
         req.destroy();
-        reject(new Error('Unduhan terputus karena timeout'));
+        fail(new Error('Unduhan terputus karena timeout'));
       });
     };
 
     follow(urlStr);
-  });
-}
-
-function extractZipFast(zipPath, destDir) {
-  return new Promise((resolve, reject) => {
-    if (fs.existsSync(destDir)) {
-      fs.rmSync(destDir, { recursive: true, force: true });
-    }
-    fs.mkdirSync(destDir, { recursive: true });
-
-    const psCmd = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${zipPath.replace(/'/g, "''")}', '${destDir.replace(/'/g, "''")}')`;
-    execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd], {
-      windowsHide: true,
-      timeout: 300000
-    }, (err, _stdout, stderr) => {
-      if (err) {
-        return reject(new Error(`Gagal mengekstrak paket pembaruan: ${(stderr || err.message).trim()}`));
-      }
-      resolve(destDir);
-    });
   });
 }
 
@@ -124,6 +141,11 @@ class UpdaterService {
     this.prepareForInstall = callbacks.prepareForInstall || (async () => {});
     this.progressWin = null;
     this.isChecking = false;
+    this._installAccepted = false;
+  }
+
+  cleanupStaleTemp() {
+    return cleanupStalePortableTempFiles(this.paths.tempDir);
   }
 
   _openProgressWindow(titleText) {
@@ -198,6 +220,7 @@ class UpdaterService {
   async checkForUpdates({ manual = false } = {}) {
     if (this.isChecking) return;
     this.isChecking = true;
+    this._installAccepted = false;
 
     try {
       if (!this.paths.isPackaged && !process.env.SLIMS_FORCE_PORTABLE_UPDATER_TEST) {
@@ -219,7 +242,14 @@ class UpdaterService {
       }
     } catch (err) {
       this._closeProgressWindow();
-      if (manual) {
+      if (this._installAccepted) {
+        dialog.showMessageBox(this.getMainWindow() || undefined, {
+          type: 'warning',
+          title: 'Gagal Memasang Pembaruan',
+          message: 'Pembaruan gagal diunduh atau diekstrak.',
+          detail: `${err.message || err}\n\nData perpustakaan Anda tetap aman. Silakan coba periksa pembaruan kembali.`
+        });
+      } else if (manual) {
         dialog.showMessageBox(this.getMainWindow() || undefined, {
           type: 'warning',
           title: 'Tidak Dapat Mengecek Pembaruan',
@@ -270,59 +300,73 @@ class UpdaterService {
 
     if (choice !== 0) return;
 
+    this._installAccepted = true;
     await this.applyPortableZipFromUrl(zipAsset.browser_download_url, latestVer);
   }
 
   async applyPortableZipFromUrl(downloadUrl, targetVer) {
-    const zipPath = path.join(this.paths.tempDir, `portable-update-${targetVer}.zip`);
-    const stageDir = path.join(this.paths.tempDir, `portable-staged-${targetVer}`);
+    cleanupStalePortableTempFiles(this.paths.tempDir);
+
+    const runId = Date.now();
+    const zipPath = path.join(this.paths.tempDir, `portable-update-${targetVer}-${runId}.zip`);
+    const stageDir = path.join(this.paths.tempDir, `portable-staged-${targetVer}-${runId}`);
 
     this._openProgressWindow(`Memperbarui ke v${targetVer}`);
     this._setProgress(`Mengunduh SLiMS Desktop v${targetVer}...`, 'Menghubungi server GitHub Releases...', 1);
 
-    await downloadFileWithProgress(downloadUrl, zipPath, (received, total) => {
-      const recMB = (received / (1024 * 1024)).toFixed(1);
-      const totMB = total ? (total / (1024 * 1024)).toFixed(1) : '?';
-      const pct = total ? (received / total) * 85 : 35;
+    try {
+      await downloadFileWithProgress(downloadUrl, zipPath, (received, total) => {
+        const recMB = (received / (1024 * 1024)).toFixed(1);
+        const totMB = total ? (total / (1024 * 1024)).toFixed(1) : '?';
+        const pct = total ? (received / total) * 85 : 35;
+        this._setProgress(
+          `Mengunduh SLiMS Desktop v${targetVer}...`,
+          `${recMB} MB dari ${totMB} MB`,
+          pct
+        );
+      });
+
       this._setProgress(
-        `Mengunduh SLiMS Desktop v${targetVer}...`,
-        `${recMB} MB dari ${totMB} MB`,
-        pct
+        'Mengekstrak paket aplikasi baru...',
+        'Mohon tunggu & jangan tutup aplikasi. Folder ./data tetap aman...',
+        90
       );
-    });
+      await extractZipFast(zipPath, stageDir);
 
-    this._setProgress('Mengekstrak paket aplikasi baru...', 'Folder ./data perpustakaan Anda tetap dipertahankan...', 90);
-    await extractZipFast(zipPath, stageDir);
+      this._setProgress('Menyelesaikan pembaruan...', 'Menutup layanan database lokal dengan aman...', 98);
 
-    this._setProgress('Menyelesaikan pembaruan...', 'Menutup layanan database lokal dengan aman...', 98);
+      const tempScriptPath = path.join(os.tmpdir(), `slims-apply-portable-update-${runId}.ps1`);
+      fs.copyFileSync(this.paths.portableUpdateScriptPath, tempScriptPath);
 
-    const tempScriptPath = path.join(os.tmpdir(), `slims-apply-portable-update-${Date.now()}.ps1`);
-    fs.copyFileSync(this.paths.portableUpdateScriptPath, tempScriptPath);
+      await this.prepareForInstall();
+      this._closeProgressWindow();
 
-    await this.prepareForInstall();
-    this._closeProgressWindow();
+      const targetDir = process.env.PORTABLE_EXECUTABLE_DIR || this.paths.exeDir;
+      const exeName = path.basename(process.execPath);
 
-    const targetDir = process.env.PORTABLE_EXECUTABLE_DIR || this.paths.exeDir;
-    const exeName = path.basename(process.execPath);
+      const child = spawn('powershell.exe', [
+        '-NoProfile',
+        '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden',
+        '-File', tempScriptPath,
+        '-AppPid', String(process.pid),
+        '-StageDir', stageDir,
+        '-TargetDir', targetDir,
+        '-ExeName', exeName,
+        '-ZipPath', zipPath
+      ], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.unref();
 
-    const child = spawn('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy', 'Bypass',
-      '-WindowStyle', 'Hidden',
-      '-File', tempScriptPath,
-      '-AppPid', String(process.pid),
-      '-StageDir', stageDir,
-      '-TargetDir', targetDir,
-      '-ExeName', exeName,
-      '-ZipPath', zipPath
-    ], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true
-    });
-    child.unref();
-
-    app.exit(0);
+      app.exit(0);
+    } catch (err) {
+      safeRemoveDir(stageDir);
+      safeRemoveFile(zipPath);
+      throw err;
+    }
   }
 
   async _checkNsisUpdate({ manual }) {
@@ -360,6 +404,7 @@ class UpdaterService {
 
     if (choice !== 0) return;
 
+    this._installAccepted = true;
     this._openProgressWindow(`Memperbarui ke v${latestVer}`);
 
     const onProgress = (prog) => {

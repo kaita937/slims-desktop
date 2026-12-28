@@ -87,6 +87,8 @@ opcache.interned_strings_buffer=8
 opcache.max_accelerated_files=4000
 opcache.revalidate_freq=60
 opcache.fast_shutdown=1
+opcache.file_cache="{{TEMP_DIR}}/opcache"
+opcache.file_cache_fallback=1
 
 [curl]
 {{CURL_CAINFO}}

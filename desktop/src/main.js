@@ -402,6 +402,7 @@ app.whenReady().then(async () => {
       await stopServices();
     }
   });
+  updaterService.cleanupStaleTemp();
 
   uninstallerService = new UninstallerService(paths, {
     getMainWindow: () => BrowserWindow.getFocusedWindow() || windowManager.mainWin,
