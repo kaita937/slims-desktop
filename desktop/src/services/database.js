@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const { toPosixPath, renderTemplate } = require('./paths');
 const { cleanupStalePidFile, killProcessTree, sleep } = require('./process-util');
 const { runPendingMigrations } = require('./migrations');
@@ -244,9 +244,76 @@ class DatabaseService {
     }
   }
 
+  rebuildBiblioIndex() {
+    const phpCode = [
+      "define('INDEX_AUTH', '1');",
+      "define('DB_ACCESS', 'fa');",
+      "require $argv[1] . '/sysconfig.inc.php';",
+      "require SIMBIO . 'simbio_DB/simbio_dbop.inc.php';",
+      "require MDLBS . 'system/biblio_indexer.inc.php';",
+      '$indexer = new biblio_indexer($dbs);',
+      '$indexer->createFullIndex(true);',
+      "echo json_encode(['indexed' => (int)$indexer->indexed, 'total' => (int)$indexer->total_records]);"
+    ].join(' ');
+
+    const extDir = path.join(this.paths.phpDir, 'ext');
+    const args = [
+      '-d', `extension_dir=${extDir}`,
+      '-d', 'extension=gd',
+      '-d', 'extension=mysqli',
+      '-d', 'extension=pdo_mysql',
+      '-d', 'extension=mbstring',
+      '-d', 'extension=intl',
+      '-d', 'extension=gettext',
+      '-d', 'extension=fileinfo',
+      '-d', 'extension=openssl',
+      '-d', 'extension=curl',
+      '-r', phpCode,
+      this.paths.slimsRoot
+    ];
+
+    return new Promise((resolve, reject) => {
+      execFile(this.phpBin, args, {
+        cwd: this.paths.slimsRoot,
+        env: {
+          ...process.env,
+          SLIMS_DESKTOP: '1',
+          SLIMS_DATA_DIR: this.paths.dataRoot,
+          SLIMS_DB_HOST: '127.0.0.1',
+          SLIMS_DB_PORT: String(this.port),
+          SLIMS_DB_NAME: this.dbName,
+          SLIMS_DB_USER: 'root',
+          SLIMS_DB_PASS: ''
+        },
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 180000
+      }, (err, stdout, stderr) => {
+        if (err) {
+          return reject(new Error(`Gagal membangun indeks bibliografi: ${(stderr || err.message).trim()}`));
+        }
+        resolve((stdout || '').trim());
+      });
+    });
+  }
+
+  async ensureBiblioIndexPopulated() {
+    const countsRaw = this.execSql(
+      'SELECT (SELECT COUNT(*) FROM biblio), (SELECT COUNT(*) FROM search_biblio), (SELECT COUNT(*) FROM index_words);',
+      this.dbName
+    ).trim();
+    const [biblioCnt = 0, searchCnt = 0, wordCnt = 0] = countsRaw.split(/\s+/).map((n) => parseInt(n, 10) || 0);
+    if (biblioCnt > 0 && (searchCnt === 0 || wordCnt === 0)) {
+      await this.rebuildBiblioIndex();
+      return true;
+    }
+    return false;
+  }
+
   async importSampleData() {
     const samplePath = path.join(this.paths.slimsRoot, 'install', 'sampledata.sql');
     await this.importSqlFile(samplePath, this.dbName);
+    await this.rebuildBiblioIndex();
   }
 
   dumpDatabase(targetSqlPath) {

@@ -422,7 +422,14 @@ if (isset($_POST['detail']) or (isset($_GET['action']) and $_GET['action'] == 'd
     require SIMBIO . 'simbio_UTILS/simbio_tokenizecql.inc.php';
     require LIB . 'biblio_list_model.inc.php';
 
-    if (Engine::active() == DefaultEngine::class || (isset($_GET['searchby']) && $_GET['searchby'] == 'item')) {
+    $use_index_table = false;
+    if (Engine::active() != DefaultEngine::class && !(isset($_GET['searchby']) && $_GET['searchby'] == 'item')) {
+        $chk_idx = $dbs->query('SELECT 1 FROM search_biblio LIMIT 1');
+        if ($chk_idx && $chk_idx->num_rows > 0) {
+            $use_index_table = true;
+        }
+    }
+    if (!$use_index_table) {
         require LIB . 'biblio_list.inc.php';
         $title_field_idx = 1;
         // callback function to show title and authors in datagrid

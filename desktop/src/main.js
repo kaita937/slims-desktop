@@ -178,8 +178,8 @@ function buildAppMenu() {
             const confirm = dialog.showMessageBoxSync(parent, {
               type: 'question',
               title: 'Muat Data Contoh SLiMS',
-              message: 'Masukkan data contoh buku & anggota ke database?',
-              detail: 'Gunakan fitur ini hanya untuk mencoba SLiMS pada database baru.',
+              message: 'Masukkan 15 judul buku & 10 eksemplar contoh ke database?',
+              detail: 'Gunakan fitur ini hanya untuk mencoba SLiMS pada database baru. Indeks pencarian katalog akan dibuat otomatis setelah impor.',
               buttons: ['Ya, Muat Data Contoh', 'Batal'],
               defaultId: 1,
               cancelId: 1
@@ -191,7 +191,7 @@ function buildAppMenu() {
               dialog.showMessageBoxSync(parent, {
                 type: 'info',
                 title: 'Berhasil',
-                message: 'Data contoh berhasil dimasukkan ke database.',
+                message: '15 judul buku & 10 eksemplar contoh berhasil dimasukkan dan diindeks.',
                 buttons: ['OK']
               });
             } catch (err) {

@@ -123,6 +123,7 @@ async function restoreBackup(parentWin, paths, dbService, onRestored = () => {})
       throw new Error('Format file tidak didukung. Gunakan file .zip atau .sql.');
     }
 
+    await dbService.ensureBiblioIndexPopulated();
     onRestored();
 
     dialog.showMessageBoxSync(parentWin, {

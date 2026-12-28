@@ -1,7 +1,7 @@
 {
   "name": "slims-desktop",
   "productName": "SLiMS Desktop",
-  "version": "9.8.3",
+  "version": "9.8.4",
   "description": "SLiMS 9 Bulian Standalone Desktop Application for Windows",
   "main": "src/main.js",
   "author": "SLiMS Desktop",

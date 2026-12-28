@@ -1265,9 +1265,17 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
     // create datagrid
     $datagrid = new simbio_datagrid();
 
-    // index choice
+    // index choice (fallback to DefaultEngine table `biblio` when `search_biblio` is still empty, matching OPAC behavior)
     $search_engine = Engine::active();
+    $use_index_table = false;
     if ($search_engine != DefaultEngine::class) {
+        $chk_idx = $dbs->query('SELECT 1 FROM search_biblio LIMIT 1');
+        if ($chk_idx && $chk_idx->num_rows > 0) {
+            $use_index_table = true;
+        }
+    }
+    $GLOBALS['slims_biblio_use_index_table'] = $use_index_table;
+    if ($use_index_table) {
         if ($search_engine == SphinxSearchEngine::class) {
             require LIB . 'sphinx/sphinxapi.php';
             require LIB . 'biblio_list_sphinx.inc.php';

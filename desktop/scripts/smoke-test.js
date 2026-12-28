@@ -95,16 +95,16 @@ async function run() {
   let web = new WebServerService(paths, { httpPort, dbPort, lanAccessEnabled: false });
 
   try {
-    console.log('[1/9] Starting MariaDB, initializing clean database, & running migrations...');
+    console.log('[1/12] Starting MariaDB, initializing clean database, & running migrations...');
     await db.start((s) => console.log('   DB:', s));
     assert.strictEqual(db.isFirstBoot, true, 'Expected first boot database initialization');
     const migRow = db.execSql("SELECT setting_value FROM setting WHERE setting_name='slims_desktop_schema_version';", 'slims').trim();
     assert.ok(migRow.includes('9.8.1'), `Expected 9.8.1 migration applied, got: ${migRow}`);
 
-    console.log('[2/9] Starting Apache + PHP 8.3 (local-only mode)...');
+    console.log('[2/12] Starting Apache + PHP 8.3 (local-only mode)...');
     await web.start((s) => console.log('   WEB:', s));
 
-    console.log('[3/9] Checking login page & CSRF token...');
+    console.log('[3/12] Checking login page & CSRF token...');
     const jar = new CookieJar();
     const loginPage = await httpRequest(`${web.baseUrl}/index.php?p=login`, {}, null, jar);
     assert.strictEqual(loginPage.statusCode, 200, 'Login page must return 200');
@@ -115,7 +115,7 @@ async function run() {
     const csrfName = csrfMatch[1].startsWith('_csrf_token_') ? csrfMatch[1] : csrfMatch[2];
     const csrfToken = csrfMatch[1].startsWith('_csrf_token_') ? csrfMatch[2] : csrfMatch[1];
 
-    console.log('[4/9] Authenticating as admin/admin...');
+    console.log('[4/12] Authenticating as admin/admin...');
     const form = new URLSearchParams({
       [csrfName]: csrfToken,
       userName: 'admin',
@@ -134,13 +134,13 @@ async function run() {
     const adminHtml = adminRes.body.toString('utf8');
     assert.ok(adminHtml.includes('logout.php'), 'Admin dashboard must contain logout.php');
 
-    console.log('[5/9] Verifying PEAR File_MARC module inside running Apache + PHP...');
+    console.log('[5/12] Verifying PEAR File_MARC module inside running Apache + PHP...');
     const marcRes = await httpRequest(`${web.baseUrl}/admin/modules/bibliography/marcexport.php`, {}, null, jar);
     assert.strictEqual(marcRes.statusCode, 200, 'MARC export endpoint must return 200');
     const marcHtml = marcRes.body.toString('utf8');
     assert.ok(!marcHtml.includes('packages need to be installed'), 'PEAR File_MARC must be detected as installed');
 
-    console.log('[6/9] Checking OPAC, Visitor Counter, and blocked /install...');
+    console.log('[6/12] Checking OPAC, Visitor Counter, and blocked /install...');
     const opacRes = await httpRequest(`${web.baseUrl}/index.php`);
     assert.strictEqual(opacRes.statusCode, 200, 'OPAC must return 200');
 
@@ -150,14 +150,14 @@ async function run() {
     const installRes = await httpRequest(`${web.baseUrl}/install/index.php`);
     assert.strictEqual(installRes.statusCode, 403, 'Direct /install access must be blocked (403)');
 
-    console.log('[7/9] Checking Minigalnano thumbnail cache writes into SLIMS_DATA_DIR...');
+    console.log('[7/12] Checking Minigalnano thumbnail cache writes into SLIMS_DATA_DIR...');
     const thumbRes = await httpRequest(`${web.baseUrl}/lib/minigalnano/createthumb.php?filename=images/default/image.png&width=120`);
     assert.strictEqual(thumbRes.statusCode, 200, 'Thumbnail endpoint must return 200');
     const cacheDir = path.join(paths.imagesDir, 'cache');
     const cachedFiles = fs.readdirSync(cacheDir);
     assert.ok(cachedFiles.length > 0, 'Expected cached thumbnail inside SLIMS_DATA_DIR/storage/images/cache');
 
-    console.log('[8/9] Verifying WiFi / LAN mode (OPAC + Visitor + /admin over LAN IP + QR Code)...');
+    console.log('[8/12] Verifying WiFi / LAN mode (OPAC + Visitor + /admin over LAN IP + QR Code)...');
     await web.stop();
     const lanPort = await findFreePort(18995, '0.0.0.0');
     web = new WebServerService(paths, {
@@ -207,13 +207,13 @@ async function run() {
     assert.strictEqual(lanAdminDash.statusCode, 200, 'LAN /admin/index.php must return 200');
     assert.ok(lanAdminDash.body.toString('utf8').includes('logout.php'), 'LAN /admin dashboard must pass session checksum and show logout.php');
 
-    console.log('[9/10] Checking mysqldump backup...');
+    console.log('[9/12] Checking mysqldump backup...');
     const dumpPath = path.join(paths.tempDir, 'smoke-dump.sql');
     await db.dumpDatabase(dumpPath);
     const dumpStat = fs.statSync(dumpPath);
     assert.ok(dumpStat.size > 10000, `Expected non-empty SQL dump, got ${dumpStat.size} bytes`);
 
-    console.log('[10/10] Verifying uninstall-app.ps1 sandbox (Keep-Data & Full-Delete modes)...');
+    console.log('[10/12] Verifying uninstall-app.ps1 sandbox (Keep-Data & Full-Delete modes)...');
     const uninstSandbox = path.join(desktopDir, '.tmp', 'uninstall-sandbox');
     if (fs.existsSync(uninstSandbox)) fs.rmSync(uninstSandbox, { recursive: true, force: true });
 
@@ -271,7 +271,7 @@ async function run() {
     assert.strictEqual(fs.existsSync(fullAppDir), false, 'Full-Delete mode must completely remove TargetDir including data/');
     fs.rmSync(uninstSandbox, { recursive: true, force: true });
 
-    console.log('[11/11] Verifying ASAR-safe portable staging cleanup & zip extraction...');
+    console.log('[11/12] Verifying ASAR-safe portable staging cleanup & zip extraction...');
     const updTempDir = path.join(desktopDir, '.tmp', 'updater-sandbox');
     safeRemoveDir(updTempDir);
     fs.mkdirSync(path.join(updTempDir, 'mpdf'), { recursive: true });
@@ -310,7 +310,47 @@ async function run() {
     );
     assert.strictEqual(safeRemoveDir(updTempDir), true, 'safeRemoveDir must remove updater sandbox cleanly');
 
-    console.log(`ALL 11 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
+    console.log('[12/12] Verifying System search_engine default, importSampleData auto-index, & Bibliographic List fallback...');
+    const sysCfgRes = await httpRequest(`${lanBase}/admin/modules/system/index.php`, {}, null, lanJar);
+    assert.strictEqual(sysCfgRes.statusCode, 200, 'System Configuration page must return 200');
+    const sysCfgHtml = sysCfgRes.body.toString('utf8');
+    assert.match(
+      sysCfgHtml,
+      /<option\s+value="SLiMS\\SearchEngine\\FuzzySearchEngine"\s+selected/i,
+      'System Configuration dropdown must reflect active FuzzySearchEngine by default'
+    );
+
+    await db.importSampleData();
+    const afterSample = db.execSql(
+      'SELECT (SELECT COUNT(*) FROM biblio), (SELECT COUNT(*) FROM search_biblio), (SELECT COUNT(*) FROM index_words), (SELECT COUNT(*) FROM item);',
+      'slims'
+    ).trim().split(/\s+/).map(Number);
+    assert.strictEqual(afterSample[0], 15, 'importSampleData must insert 15 biblio rows');
+    assert.strictEqual(afterSample[1], 15, 'importSampleData must auto-index 15 search_biblio rows');
+    assert.ok(afterSample[2] > 0, 'importSampleData must auto-index index_words');
+    assert.strictEqual(afterSample[3], 10, 'importSampleData must insert 10 item rows');
+
+    const adminBibRes = await httpRequest(`${lanBase}/admin/modules/bibliography/index.php`, {}, null, lanJar);
+    assert.strictEqual(adminBibRes.statusCode, 200, 'Bibliographic List must return 200');
+    const adminBibHtml = adminBibRes.body.toString('utf8');
+    assert.ok(adminBibHtml.includes('PHP 5 for dummies'), 'Admin Bibliographic List must display sample books immediately');
+
+    const opacSearchRes = await httpRequest(`${lanBase}/index.php?keywords=Linux&search=search`);
+    assert.strictEqual(opacSearchRes.statusCode, 200, 'OPAC search must return 200');
+    assert.ok(opacSearchRes.body.toString('utf8').includes('Linux In a Nutshell'), 'OPAC search must find indexed sample books');
+
+    // Verify Admin Bibliographic List fallback when search_biblio is empty
+    db.execSql('TRUNCATE TABLE search_biblio;', 'slims');
+    const fallbackBibRes = await httpRequest(`${lanBase}/admin/modules/bibliography/index.php`, {}, null, lanJar);
+    assert.strictEqual(fallbackBibRes.statusCode, 200);
+    assert.ok(fallbackBibRes.body.toString('utf8').includes('PHP 5 for dummies'), 'Admin Bibliographic List must fall back to biblio when search_biblio is empty');
+
+    const rebuilt = await db.ensureBiblioIndexPopulated();
+    assert.strictEqual(rebuilt, true, 'ensureBiblioIndexPopulated must rebuild missing search_biblio rows');
+    const restoredIdxCount = parseInt(db.execSql('SELECT COUNT(*) FROM search_biblio;', 'slims').trim(), 10);
+    assert.strictEqual(restoredIdxCount, 15, 'ensureBiblioIndexPopulated must restore 15 search_biblio rows');
+
+    console.log(`ALL 12 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
   } finally {
     console.log('Stopping services...');
     await web.stop();
