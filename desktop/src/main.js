@@ -180,8 +180,8 @@ function buildAppMenu() {
             const confirm = dialog.showMessageBoxSync(parent, {
               type: 'question',
               title: 'Muat Data Contoh SLiMS',
-              message: 'Masukkan data contoh lengkap (buku, anggota OPAC, sirkulasi, & PDF) ke database?',
-              detail: 'Akan memuat 21 judul buku, 30 eksemplar, 6 anggota OPAC (M0001-M0006, kata sandi: 123456), peminjaman/denda/reservasi, statistik pengunjung, sampul, dan 2 PDF contoh.\n\nIndeks pencarian katalog akan dibuat otomatis setelah impor.',
+              message: 'Masukkan 15 judul buku & 10 eksemplar contoh ke database?',
+              detail: 'Gunakan fitur ini hanya untuk mencoba SLiMS pada database baru. Indeks pencarian katalog akan dibuat otomatis setelah impor.',
               buttons: ['Ya, Muat Data Contoh', 'Batal'],
               defaultId: 1,
               cancelId: 1
@@ -193,8 +193,7 @@ function buildAppMenu() {
               dialog.showMessageBoxSync(parent, {
                 type: 'info',
                 title: 'Berhasil',
-                message: 'Data contoh lengkap berhasil dimasukkan dan diindeks!',
-                detail: '21 judul buku, 30 eksemplar, 2 PDF, data sirkulasi/kunjungan, dan 6 akun anggota OPAC sudah siap diuji.\n\nLogin Member Area OPAC:\n• ID Anggota: M0001 s.d. M0006 (contoh: M0001)\n• Kata Sandi: 123456',
+                message: '15 judul buku & 10 eksemplar contoh berhasil dimasukkan dan diindeks.',
                 buttons: ['OK']
               });
             } catch (err) {

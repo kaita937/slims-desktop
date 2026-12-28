@@ -87,6 +87,14 @@ class biblio_indexer
 			$_end = function_exists('microtime') ? microtime(true) : time();
 			$this->indexing_time = $_end - $_start;
 		}
+
+		$sampleAssetsHelper = __DIR__ . '/../../../install/ensure_sample_assets.php';
+		if (file_exists($sampleAssetsHelper)) {
+			require_once $sampleAssetsHelper;
+			if (function_exists('slims_desktop_ensure_sample_assets')) {
+				slims_desktop_ensure_sample_assets($this->obj_db);
+			}
+		}
 	}
 
 

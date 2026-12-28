@@ -325,8 +325,7 @@ async function run() {
       'System Configuration dropdown must reflect active FuzzySearchEngine by default'
     );
 
-    const seedOut = await db.importSampleData();
-    assert.ok(seedOut.includes('SEED_OK'), `importSampleData must confirm SEED_OK, got: ${seedOut}`);
+    await db.importSampleData();
     const afterSample = db.execSql(
       'SELECT (SELECT COUNT(*) FROM biblio), (SELECT COUNT(*) FROM search_biblio), (SELECT COUNT(*) FROM index_words), (SELECT COUNT(*) FROM item), (SELECT COUNT(*) FROM member), (SELECT COUNT(*) FROM loan);',
       'slims'

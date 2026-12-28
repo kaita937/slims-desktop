@@ -1,7 +1,7 @@
 {
   "name": "slims-desktop",
   "productName": "SLiMS Desktop",
-  "version": "9.8.6",
+  "version": "9.8.5",
   "description": "SLiMS 9 Bulian Standalone Desktop Application for Windows",
   "main": "src/main.js",
   "author": "SLiMS Desktop",
@@ -51,14 +51,6 @@
       {
         "from": "migrations",
         "to": "migrations"
-      },
-      {
-        "from": "samples",
-        "to": "samples"
-      },
-      {
-        "from": "scripts/seed-dummy-data.php",
-        "to": "seed-dummy-data.php"
       },
       {
         "from": "scripts/apply-portable-update.ps1",

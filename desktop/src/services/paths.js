@@ -44,10 +44,6 @@ function resolveAppPaths(options = {}) {
 
   const runtimeRoot = path.join(resourcesRoot, 'runtime');
   const migrationsRoot = path.join(resourcesRoot, 'migrations');
-  const samplesRoot = path.join(resourcesRoot, 'samples');
-  const seedScriptPath = isPackaged
-    ? path.join(resourcesRoot, 'seed-dummy-data.php')
-    : path.join(appDir, 'scripts', 'seed-dummy-data.php');
   const portableUpdateScriptPath = isPackaged
     ? path.join(resourcesRoot, 'apply-portable-update.ps1')
     : path.join(appDir, 'scripts', 'apply-portable-update.ps1');
@@ -118,8 +114,6 @@ function resolveAppPaths(options = {}) {
     hotfixStatePath,
     runtimeRoot,
     migrationsRoot,
-    samplesRoot,
-    seedScriptPath,
     portableUpdateScriptPath,
     uninstallScriptPath,
     phpDir: path.join(runtimeRoot, 'php'),

@@ -12,7 +12,6 @@ const {
   safeRemoveDir,
   extractZipFast
 } = require('./portable-fs');
-const { sleep } = require('./process-util');
 
 const DEFAULT_HOTFIX_MANIFEST_URL = 'https://raw.githubusercontent.com/kaita937/slims-desktop/hotfix-channel/hotfix-manifest.json';
 const DEFAULT_HOTFIX_BASE_URL = 'https://raw.githubusercontent.com/kaita937/slims-desktop/hotfix-channel/';
@@ -201,33 +200,6 @@ class HotfixService {
     }
   }
 
-  async _renameDirWithRetry(srcDir, dstDir) {
-    safeRemoveDir(dstDir);
-    fs.mkdirSync(path.dirname(dstDir), { recursive: true });
-
-    let lastErr = null;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      try {
-        rawFs.renameSync(srcDir, dstDir);
-        return;
-      } catch (err) {
-        lastErr = err;
-        if (!['EPERM', 'EBUSY', 'EACCES'].includes(err && err.code)) {
-          throw err;
-        }
-        // Brief backoff for Windows Defender / indexer handles on newly copied directories
-        await sleep(250 * (attempt + 1));
-      }
-    }
-
-    // Fallback: copy directly into target if rename remains locked by AV scanner
-    await copyDirFast(srcDir, dstDir);
-    safeRemoveDir(srcDir);
-    if (!fs.existsSync(dstDir)) {
-      throw lastErr || new Error(`Gagal memindahkan direktori ${srcDir} ke ${dstDir}`);
-    }
-  }
-
   async _ensureLiveSlimsCopy() {
     const liveDir = this.liveDirForCurrentVersion;
     if (fs.existsSync(path.join(liveDir, 'sysconfig.inc.php'))) {
@@ -237,7 +209,9 @@ class HotfixService {
     const tmpDir = `${liveDir}.tmp-${Date.now()}`;
     try {
       await copyDirFast(this.paths.baseSlimsRoot, tmpDir);
-      await this._renameDirWithRetry(tmpDir, liveDir);
+      safeRemoveDir(liveDir);
+      fs.mkdirSync(path.dirname(liveDir), { recursive: true });
+      rawFs.renameSync(tmpDir, liveDir);
       return liveDir;
     } catch (err) {
       safeRemoveDir(tmpDir);
