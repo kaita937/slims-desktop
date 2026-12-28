@@ -30,6 +30,8 @@ Silakan unduh versi terbaru melalui halaman **[GitHub Releases (Latest)](https:/
    - Mengecek versi baru dari GitHub Releases secara otomatis saat online (atau manual lewat **Data & Pemeliharaan → Cek Pembaruan Aplikasi...**), baik untuk pengguna **Installer `.exe`** maupun **Portable `.zip`**, tanpa menghapus koleksi/database yang sudah ada.
 4. **Backup & Restore 1-Klik (`Ctrl + Shift + B`)**:
    - Mencadangkan seluruh database SQL beserta sampul buku, foto anggota, dan PDF repository ke satu file `.zip`.
+5. **Uninstall Aman dari Dalam Aplikasi**:
+   - Tersedia di menu **Data & Pemeliharaan → Uninstall / Hapus Aplikasi SLiMS Desktop...** (mendukung versi Installer `.exe` maupun Portable `.zip`) dengan pilihan **Simpan Data Perpustakaan** atau **Uninstall Bersih + Buat Backup `.zip` terlebih dahulu**.
 
 ---
 

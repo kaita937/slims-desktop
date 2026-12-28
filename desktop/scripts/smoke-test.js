@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -199,13 +200,71 @@ async function run() {
     assert.strictEqual(lanAdminDash.statusCode, 200, 'LAN /admin/index.php must return 200');
     assert.ok(lanAdminDash.body.toString('utf8').includes('logout.php'), 'LAN /admin dashboard must pass session checksum and show logout.php');
 
-    console.log('[9/9] Checking mysqldump backup...');
+    console.log('[9/10] Checking mysqldump backup...');
     const dumpPath = path.join(paths.tempDir, 'smoke-dump.sql');
     await db.dumpDatabase(dumpPath);
     const dumpStat = fs.statSync(dumpPath);
     assert.ok(dumpStat.size > 10000, `Expected non-empty SQL dump, got ${dumpStat.size} bytes`);
 
-    console.log(`ALL 9 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
+    console.log('[10/10] Verifying uninstall-app.ps1 sandbox (Keep-Data & Full-Delete modes)...');
+    const uninstSandbox = path.join(desktopDir, '.tmp', 'uninstall-sandbox');
+    if (fs.existsSync(uninstSandbox)) fs.rmSync(uninstSandbox, { recursive: true, force: true });
+
+    // Mode A: Keep Data (program files removed, data/ preserved)
+    const keepAppDir = path.join(uninstSandbox, 'keep-app');
+    const keepElectronCache = path.join(uninstSandbox, 'keep-electron-cache');
+    fs.mkdirSync(path.join(keepAppDir, 'resources'), { recursive: true });
+    fs.mkdirSync(path.join(keepAppDir, 'data', 'mariadb'), { recursive: true });
+    fs.mkdirSync(keepElectronCache, { recursive: true });
+    fs.writeFileSync(path.join(keepAppDir, 'SLiMS Desktop.exe'), 'dummy-exe');
+    fs.writeFileSync(path.join(keepAppDir, 'portable.flag'), 'portable');
+    fs.writeFileSync(path.join(keepAppDir, 'resources', 'app.asar'), 'dummy-asar');
+    fs.writeFileSync(path.join(keepAppDir, 'data', 'mariadb', 'keep.marker'), 'PRECIOUS_LIBRARY_DATA');
+    fs.writeFileSync(path.join(keepElectronCache, 'Cookies'), 'cache');
+
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', paths.uninstallScriptPath,
+      '-AppPid', '0',
+      '-Mode', 'portable',
+      '-TargetDir', keepAppDir,
+      '-DataDir', path.join(keepAppDir, 'data'),
+      '-ElectronAppDataDir', keepElectronCache,
+      '-Silent'
+    ], { windowsHide: true, timeout: 20000 });
+
+    assert.strictEqual(fs.existsSync(path.join(keepAppDir, 'SLiMS Desktop.exe')), false, 'Keep-Data mode must remove SLiMS Desktop.exe');
+    assert.strictEqual(fs.existsSync(path.join(keepAppDir, 'resources')), false, 'Keep-Data mode must remove resources/');
+    assert.strictEqual(fs.existsSync(keepElectronCache), false, 'Keep-Data mode must remove Electron cache dir');
+    assert.strictEqual(
+      fs.readFileSync(path.join(keepAppDir, 'data', 'mariadb', 'keep.marker'), 'utf8'),
+      'PRECIOUS_LIBRARY_DATA',
+      'Keep-Data mode MUST preserve data/ directory untouched!'
+    );
+
+    // Mode B: Full Delete (-DeleteData removes program AND data/)
+    const fullAppDir = path.join(uninstSandbox, 'full-app');
+    fs.mkdirSync(path.join(fullAppDir, 'data', 'mariadb'), { recursive: true });
+    fs.writeFileSync(path.join(fullAppDir, 'SLiMS Desktop.exe'), 'dummy-exe');
+    fs.writeFileSync(path.join(fullAppDir, 'data', 'mariadb', 'delete.marker'), 'TO_BE_DELETED');
+
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', paths.uninstallScriptPath,
+      '-AppPid', '0',
+      '-Mode', 'portable',
+      '-TargetDir', fullAppDir,
+      '-DataDir', path.join(fullAppDir, 'data'),
+      '-DeleteData',
+      '-Silent'
+    ], { windowsHide: true, timeout: 20000 });
+
+    assert.strictEqual(fs.existsSync(fullAppDir), false, 'Full-Delete mode must completely remove TargetDir including data/');
+    fs.rmSync(uninstSandbox, { recursive: true, force: true });
+
+    console.log(`ALL 10 SMOKE TESTS PASSED! (lanHost=${testHost}, dump=${dumpStat.size} bytes)`);
   } finally {
     console.log('Stopping services...');
     await web.stop();

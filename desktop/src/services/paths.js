@@ -47,6 +47,9 @@ function resolveAppPaths(options = {}) {
   const portableUpdateScriptPath = isPackaged
     ? path.join(resourcesRoot, 'apply-portable-update.ps1')
     : path.join(appDir, 'scripts', 'apply-portable-update.ps1');
+  const uninstallScriptPath = isPackaged
+    ? path.join(resourcesRoot, 'uninstall-app.ps1')
+    : path.join(appDir, 'scripts', 'uninstall-app.ps1');
 
   const templatesRoot = path.join(appDir, 'templates');
   const assetsRoot = path.join(appDir, 'assets');
@@ -81,6 +84,7 @@ function resolveAppPaths(options = {}) {
     runtimeRoot,
     migrationsRoot,
     portableUpdateScriptPath,
+    uninstallScriptPath,
     phpDir: path.join(runtimeRoot, 'php'),
     apacheDir: path.join(runtimeRoot, 'apache'),
     mariadbDir: path.join(runtimeRoot, 'mariadb'),

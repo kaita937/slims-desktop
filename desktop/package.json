@@ -1,7 +1,7 @@
 {
   "name": "slims-desktop",
   "productName": "SLiMS Desktop",
-  "version": "9.8.1",
+  "version": "9.8.2",
   "description": "SLiMS 9 Bulian Standalone Desktop Application for Windows",
   "main": "src/main.js",
   "author": "SLiMS Desktop",
@@ -57,6 +57,10 @@
         "to": "apply-portable-update.ps1"
       },
       {
+        "from": "scripts/uninstall-app.ps1",
+        "to": "uninstall-app.ps1"
+      },
+      {
         "from": "..",
         "to": "slims",
         "filter": [
@@ -103,6 +107,7 @@
     },
     "nsis": {
       "artifactName": "SLiMS-Desktop-Setup-${version}.${ext}",
+      "include": "build/installer.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

@@ -12,6 +12,7 @@ const WebServerService = require('./services/webserver');
 const WindowManager = require('./services/windows');
 const { LanInfoService } = require('./services/lan-info');
 const UpdaterService = require('./services/updater');
+const UninstallerService = require('./services/uninstaller');
 const { createFullBackup, restoreBackup } = require('./services/backup');
 
 const isSmokeExit = process.argv.includes('--auto-smoke-exit');
@@ -23,6 +24,7 @@ let webService = null;
 let windowManager = null;
 let lanInfoService = null;
 let updaterService = null;
+let uninstallerService = null;
 let isShuttingDown = false;
 let isRestarting = false;
 
@@ -209,6 +211,11 @@ function buildAppMenu() {
         {
           label: 'Mulai Ulang Layanan Lokal',
           click: () => restartServices()
+        },
+        { type: 'separator' },
+        {
+          label: 'Uninstall / Hapus Aplikasi SLiMS Desktop...',
+          click: () => uninstallerService.promptAndUninstall()
         }
       ]
     },
@@ -390,6 +397,16 @@ app.whenReady().then(async () => {
   updaterService = new UpdaterService(paths, {
     getMainWindow: () => BrowserWindow.getFocusedWindow() || windowManager.mainWin,
     prepareForInstall: async () => {
+      isShuttingDown = true;
+      if (windowManager) windowManager.closeSecondaryWindows();
+      await stopServices();
+    }
+  });
+
+  uninstallerService = new UninstallerService(paths, {
+    getMainWindow: () => BrowserWindow.getFocusedWindow() || windowManager.mainWin,
+    onBackupFirst: async (parentWin) => createFullBackup(parentWin, paths, dbService),
+    prepareForUninstall: async () => {
       isShuttingDown = true;
       if (windowManager) windowManager.closeSecondaryWindows();
       await stopServices();

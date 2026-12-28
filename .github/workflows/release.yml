@@ -42,7 +42,7 @@ jobs:
         shell: pwsh
         run: ./runtime/php/php.exe -d extension_dir=./runtime/php/ext -d extension=gd scripts/generate-icon.php
 
-      - name: Run automated 9-step end-to-end smoke test
+      - name: Run automated 10-step end-to-end smoke test
         working-directory: desktop
         run: node scripts/smoke-test.js
 
@@ -92,6 +92,7 @@ jobs:
 
           Aplikasi desktop mandiri **SLiMS 9 Bulian** lengkap dengan:
           - **Auto-Update langsung dari dalam aplikasi** (mendukung versi Installer ``.exe`` maupun Portable ``.zip`` tanpa menghapus data perpustakaan)
+          - **Fitur Uninstall Aman dari Dalam Aplikasi** (pilihan **Simpan Data Perpustakaan** atau **Uninstall Bersih + Backup ``.zip`` terlebih dahulu**, mendukung Installer ``.exe`` & Portable ``.zip``)
           - **Mode Akses WiFi / LAN + QR Code** (buka OPAC, **Dashboard Admin ``/admin``**, dan Buku Tamu dari HP/laptop lain di satu WiFi)
           - **Koneksi Internet & Copy Cataloguing Penuh** (SSL ``cacert.pem``, PEAR ``File_MARC``, MARC Import/Export/SRU, Z39.50 SRU Library of Congress, P2P SLiMS)
 
