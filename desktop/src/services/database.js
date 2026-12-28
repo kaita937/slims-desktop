@@ -311,9 +311,61 @@ class DatabaseService {
   }
 
   async importSampleData() {
-    const samplePath = path.join(this.paths.slimsRoot, 'install', 'sampledata.sql');
-    await this.importSqlFile(samplePath, this.dbName);
-    await this.rebuildBiblioIndex();
+    if (!fs.existsSync(this.paths.seedScriptPath)) {
+      throw new Error(`Script sample data tidak ditemukan: ${this.paths.seedScriptPath}`);
+    }
+    const dummySqlPath = path.join(this.paths.samplesRoot, 'dummy_full.sql');
+    if (!fs.existsSync(dummySqlPath)) {
+      throw new Error(`File SQL data contoh tidak ditemukan: ${dummySqlPath}`);
+    }
+
+    const extDir = path.join(this.paths.phpDir, 'ext');
+    const args = [
+      '-d', `extension_dir=${extDir}`,
+      '-d', 'memory_limit=256M',
+      '-d', 'extension=gd',
+      '-d', 'extension=mysqli',
+      '-d', 'extension=pdo_mysql',
+      '-d', 'extension=mbstring',
+      '-d', 'extension=intl',
+      '-d', 'extension=gettext',
+      '-d', 'extension=fileinfo',
+      '-d', 'extension=openssl',
+      '-d', 'extension=curl',
+      this.paths.seedScriptPath,
+      `--data-dir=${this.paths.dataRoot}`,
+      `--port=${this.port}`,
+      `--slims-root=${this.paths.slimsRoot}`,
+      `--dummy-sql=${dummySqlPath}`
+    ];
+
+    return new Promise((resolve, reject) => {
+      execFile(this.phpBin, args, {
+        cwd: this.paths.slimsRoot,
+        env: {
+          ...process.env,
+          SLIMS_DESKTOP: '1',
+          SLIMS_DATA_DIR: this.paths.dataRoot,
+          SLIMS_DB_HOST: '127.0.0.1',
+          SLIMS_DB_PORT: String(this.port),
+          SLIMS_DB_NAME: this.dbName,
+          SLIMS_DB_USER: 'root',
+          SLIMS_DB_PASS: ''
+        },
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 180000
+      }, (err, stdout, stderr) => {
+        if (err) {
+          return reject(new Error(`Gagal memuat data contoh: ${(stderr || stdout || err.message).trim()}`));
+        }
+        const out = (stdout || '').trim();
+        if (!out.includes('SEED_OK')) {
+          return reject(new Error(`Seeder data contoh selesai tanpa konfirmasi SEED_OK: ${out}`));
+        }
+        resolve(out);
+      });
+    });
   }
 
   dumpDatabase(targetSqlPath) {

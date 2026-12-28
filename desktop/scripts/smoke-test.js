@@ -325,15 +325,48 @@ async function run() {
       'System Configuration dropdown must reflect active FuzzySearchEngine by default'
     );
 
-    await db.importSampleData();
+    const seedOut = await db.importSampleData();
+    assert.ok(seedOut.includes('SEED_OK'), `importSampleData must confirm SEED_OK, got: ${seedOut}`);
     const afterSample = db.execSql(
-      'SELECT (SELECT COUNT(*) FROM biblio), (SELECT COUNT(*) FROM search_biblio), (SELECT COUNT(*) FROM index_words), (SELECT COUNT(*) FROM item);',
+      'SELECT (SELECT COUNT(*) FROM biblio), (SELECT COUNT(*) FROM search_biblio), (SELECT COUNT(*) FROM index_words), (SELECT COUNT(*) FROM item), (SELECT COUNT(*) FROM member), (SELECT COUNT(*) FROM loan);',
       'slims'
     ).trim().split(/\s+/).map(Number);
-    assert.strictEqual(afterSample[0], 15, 'importSampleData must insert 15 biblio rows');
-    assert.strictEqual(afterSample[1], 15, 'importSampleData must auto-index 15 search_biblio rows');
+    assert.strictEqual(afterSample[0], 21, 'importSampleData must insert 21 biblio rows');
+    assert.strictEqual(afterSample[1], 21, 'importSampleData must auto-index 21 search_biblio rows');
     assert.ok(afterSample[2] > 0, 'importSampleData must auto-index index_words');
-    assert.strictEqual(afterSample[3], 10, 'importSampleData must insert 10 item rows');
+    assert.strictEqual(afterSample[3], 30, 'importSampleData must insert 30 item rows');
+    assert.strictEqual(afterSample[4], 6, 'importSampleData must insert 6 member rows for OPAC');
+    assert.strictEqual(afterSample[5], 8, 'importSampleData must insert 8 loan rows');
+    assert.ok(fs.existsSync(path.join(paths.imagesDir, 'docs', 'laskar_pelangi.jpg')), 'importSampleData must generate cover images');
+    assert.ok(fs.existsSync(path.join(paths.imagesDir, 'persons', 'member_m0001.png')), 'importSampleData must generate member avatar images');
+    assert.ok(fs.existsSync(path.join(paths.repositoryDir, 'cathedral-bazaar.pdf')), 'importSampleData must generate sample PDF attachments');
+
+    // Verify OPAC Member Area login with dummy member M0001 / 123456
+    const memberJar = new CookieJar();
+    const memberLoginPage = await httpRequest(`${lanBase}/index.php?p=member`, {}, null, memberJar);
+    assert.strictEqual(memberLoginPage.statusCode, 200, 'OPAC Member page must return 200');
+    const memberHtml = memberLoginPage.body.toString('utf8');
+    const mCsrf = memberHtml.match(/name=["'](_csrf_token_[^"']+)["'][^>]*value=["']([^"']+)["']/i)
+      || memberHtml.match(/value=["']([^"']+)["'][^>]*name=["'](_csrf_token_[^"']+)["']/i);
+    assert.ok(mCsrf, 'OPAC Member login form CSRF token must exist');
+    const mCsrfName = mCsrf[1].startsWith('_csrf_token_') ? mCsrf[1] : mCsrf[2];
+    const mCsrfVal = mCsrf[1].startsWith('_csrf_token_') ? mCsrf[2] : mCsrf[1];
+
+    const memberPost = await httpRequest(`${lanBase}/index.php?p=member`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    }, new URLSearchParams({
+      [mCsrfName]: mCsrfVal,
+      memberID: 'M0001',
+      memberPassWord: '123456',
+      logMeIn: 'Login'
+    }).toString(), memberJar);
+    assert.ok([200, 302, 303].includes(memberPost.statusCode), `Unexpected OPAC Member login status: ${memberPost.statusCode}`);
+
+    const memberAreaRes = await httpRequest(`${lanBase}/index.php?p=member`, {}, null, memberJar);
+    assert.strictEqual(memberAreaRes.statusCode, 200, 'Authenticated OPAC Member page must return 200');
+    const memberAreaHtml = memberAreaRes.body.toString('utf8');
+    assert.ok(memberAreaHtml.includes('Budi Santoso') && memberAreaHtml.includes('logout=1'), 'OPAC Member Area must log in dummy member M0001 (Budi Santoso)');
 
     const adminBibRes = await httpRequest(`${lanBase}/admin/modules/bibliography/index.php`, {}, null, lanJar);
     assert.strictEqual(adminBibRes.statusCode, 200, 'Bibliographic List must return 200');
@@ -353,7 +386,7 @@ async function run() {
     const rebuilt = await db.ensureBiblioIndexPopulated();
     assert.strictEqual(rebuilt, true, 'ensureBiblioIndexPopulated must rebuild missing search_biblio rows');
     const restoredIdxCount = parseInt(db.execSql('SELECT COUNT(*) FROM search_biblio;', 'slims').trim(), 10);
-    assert.strictEqual(restoredIdxCount, 15, 'ensureBiblioIndexPopulated must restore 15 search_biblio rows');
+    assert.strictEqual(restoredIdxCount, 21, 'ensureBiblioIndexPopulated must restore 21 search_biblio rows');
 
     console.log('[13/13] Verifying Hotfix OTA manifest, SHA-256 verification, slims-live patch, opcache clear, & SQL migration...');
     const hfSandbox = path.join(desktopDir, '.tmp', 'hotfix-sandbox');

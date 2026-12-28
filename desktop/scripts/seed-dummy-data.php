@@ -11,11 +11,18 @@
  *   php seed-dummy-data.php --data-dir="D:\app\slims\SLiMS.Desktop-9.8.0-win\data" --port=33079
  */
 
-$options = getopt('', ['data-dir:', 'port:', 'slims-root::']);
+$options = getopt('', ['data-dir:', 'port:', 'slims-root::', 'dummy-sql::']);
 
 $dataDir = $options['data-dir'] ?? getenv('SLIMS_DATA_DIR') ?: '';
 $dbPort  = $options['port'] ?? getenv('SLIMS_DB_PORT') ?: '33079';
-$slimsRoot = $options['slims-root'] ?? dirname(__DIR__, 2);
+$defaultSlimsRoot = file_exists(dirname(__DIR__) . '/slims/sysconfig.inc.php')
+    ? dirname(__DIR__) . '/slims'
+    : dirname(__DIR__, 2);
+$slimsRoot = $options['slims-root'] ?? $defaultSlimsRoot;
+$defaultDummySql = file_exists(__DIR__ . '/samples/dummy_full.sql')
+    ? __DIR__ . '/samples/dummy_full.sql'
+    : dirname(__DIR__) . '/samples/dummy_full.sql';
+$dummySqlPath = !empty($options['dummy-sql']) ? $options['dummy-sql'] : $defaultDummySql;
 
 if ($dataDir === '' || !is_dir($dataDir)) {
     fwrite(STDERR, "Data directory not found: {$dataDir}\n");
@@ -139,7 +146,7 @@ function createSamplePdf(string $destPath, string $title, string $subtitle, arra
 
 echo "[1/5] Importing sampledata.sql and dummy_full.sql...\n";
 runSqlFile($dbs, $slimsRoot . '/install/sampledata.sql');
-runSqlFile($dbs, dirname(__DIR__) . '/samples/dummy_full.sql');
+runSqlFile($dbs, $dummySqlPath);
 
 echo "[2/5] Setting member bcrypt passwords (123456) and staff account (pustakawan/pustakawan)...\n";
 $memberPassHash = password_hash('123456', PASSWORD_BCRYPT);
