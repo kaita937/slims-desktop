@@ -286,6 +286,13 @@ class UpdaterService {
     }
   }
 
+  resolveNsisInstallDirectory() {
+    if (this.paths && this.paths.exeDir) {
+      return this.paths.exeDir;
+    }
+    return process.execPath ? path.dirname(process.execPath) : '';
+  }
+
   async _checkNsisUpdate({ manual }) {
     const { autoUpdater } = require('electron-updater');
     autoUpdater.autoDownload = false;
@@ -305,7 +312,7 @@ class UpdaterService {
       type: 'info',
       title: 'Pembaruan SLiMS Desktop Tersedia',
       message: `Versi baru v${latestVer} tersedia! (Versi saat ini: v${currentVer})`,
-      detail: 'Seluruh database dan koleksi perpustakaan Anda di AppData tetap aman.\n\nIngin mengunduh dan memasang pembaruan sekarang?',
+      detail: 'Pembaruan akan dipasang otomatis ke folder aplikasi saat ini agar shortcut serta seluruh database dan koleksi di AppData tetap aman.\n\nIngin mengunduh dan memasang pembaruan sekarang?',
       buttons: ['Unduh & Pasang Sekarang', 'Nanti Saja'],
       defaultId: 0,
       cancelId: 1
@@ -332,7 +339,12 @@ class UpdaterService {
       this._setProgress('Memasang pembaruan...', 'Menutup layanan lokal dan menjalankan installer...', 100);
       await this.prepareForInstall();
       this._closeProgressWindow();
-      autoUpdater.quitAndInstall(false, true);
+      const installDir = this.resolveNsisInstallDirectory();
+      if (installDir) {
+        autoUpdater.installDirectory = installDir;
+      }
+      // Run silently in-place so NSIS keeps the active install scope, folder, and existing shortcuts.
+      autoUpdater.quitAndInstall(true, true);
     } finally {
       autoUpdater.removeListener('download-progress', onProgress);
     }

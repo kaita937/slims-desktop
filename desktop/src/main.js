@@ -30,6 +30,10 @@ let uninstallerService = null;
 let isShuttingDown = false;
 let isRestarting = false;
 
+if (process.platform === 'win32') {
+  app.setAppUserModelId('id.web.slims.desktop');
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
