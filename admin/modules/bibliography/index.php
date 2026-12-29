@@ -1015,7 +1015,12 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
     }
     $form->addSelectList('class', __('Classification'), $cls_options, $rec_d['classification'] ?? '', 'class="select2" data-src="' . SWB . 'admin/AJAX_lookup_handler.php" data-src-table="new:mst_topic" data-src-cols="classification:classification:topic"');
     // biblio call_number
-    $form->addTextField('text', 'callNumber', __('Call Number'), $rec_d['call_number'] ?? '', 'class="form-control" style="width: 40%;"', __('Sets of ID that put in the book spine.'));
+    $str_call  = '<div class="form-inline">';
+    $str_call .= simbio_form_element::textField('text', 'callNumber', $rec_d['call_number'] ?? '', 'class="form-control mr-2" style="width: 40%;" title="' . __('Sets of ID that put in the book spine.') . '"');
+    $str_call .= '<button type="button" id="btnAutoCallNumber" class="s-btn btn btn-info">' . __('Auto Klasifikasi & Call Number') . '</button>';
+    $str_call .= '</div>';
+    $str_call .= '<div id="autoCallNumberStatus" class="small text-muted mt-1">' . __('Sets of ID that put in the book spine.') . '</div>';
+    $form->addAnything(__('Call Number'), $str_call);
     // biblio topics
     // $str_input = '<div class="'.$visibility.'"><a class="notAJAX button" href="javascript: openHTMLpop(\''.MWB.'bibliography/pop_topic.php?biblioID='.$rec_d['biblio_id'].'\', 500, 200, \''.__('Subjects/Topics').'\')">'.__('Add Subject(s)').'</a></div>';
     $str_input = '<div class="' . $visibility . ' s-margin__bottom-1"><a class="s-btn btn btn-default notAJAX openPopUp" href="' . MWB . 'bibliography/pop_topic.php?biblioID=' . ($rec_d['biblio_id'] ?? '') . '" title="' . __('Subjects/Topics') . '">' . __('Add Subject(s)') . '</a></div>';
@@ -1180,9 +1185,119 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
     ?>
     <script type="text/javascript">
         $(document).ready(function () {
+            var isAutoSettingClass = false;
             // popup pattern
             $('#class').change(function () {
-                $('#callNumber').val($(this).val().replace('NEW:', ''));
+                if (!isAutoSettingClass) {
+                    $('#class').data('auto-classified', false);
+                }
+                $('#callNumber').val(($(this).val() || '').replace('NEW:', ''));
+            });
+
+            function collectIframeColumnValues(iframeSelector, isAuthor) {
+                var items = [];
+                try {
+                    var doc = $(iframeSelector).contents();
+                    doc.find('table tr').each(function () {
+                        var cols = $(this).find('td');
+                        if (cols.length >= 2) {
+                            var mainVal = $.trim(cols.eq(1).text());
+                            if (!mainVal) return;
+                            if (isAuthor) {
+                                var typeRaw = $.trim(cols.eq(3).text()).toLowerCase();
+                                var authType = (/org|badan|korp|^o$/i.test(typeRaw)) ? 'o' : (/conf|konf|^c$/i.test(typeRaw) ? 'c' : 'p');
+                                items.push({ name: mainVal, type: authType });
+                            } else {
+                                items.push(mainVal);
+                            }
+                        }
+                    });
+                } catch (e) {}
+                return items;
+            }
+
+            function runAutoClassifyCallNumber(forceClassify) {
+                var $btn = $('#btnAutoCallNumber');
+                var $status = $('#autoCallNumberStatus');
+                var titleVal = $.trim($('#title').val() || '');
+                if (!titleVal) {
+                    $status.removeClass('text-success text-muted').addClass('text-danger')
+                        .text('Isi kolom Judul (Title) terlebih dahulu sebelum membuat Call Number otomatis.');
+                    $('#title').focus();
+                    return;
+                }
+
+                var curClass = $.trim($('#class').val() || '');
+                if (curClass === 'NONE') curClass = '';
+                var wasAuto = Boolean($('#class').data('auto-classified'));
+                var respectManual = !forceClassify && curClass !== '' && !wasAuto;
+
+                var origText = $btn.text();
+                $btn.prop('disabled', true).text('Memproses...');
+                $status.removeClass('text-danger text-success').addClass('text-muted')
+                    .text('Memeriksa klasifikasi (ISBN online / kamus DDC lokal)...');
+
+                var payload = {
+                    biblioID: parseInt($('input[name="updateRecordID"]').val() || '0', 10) || 0,
+                    title: titleVal,
+                    sor: $.trim($('#sor').val() || ''),
+                    isbn: $.trim($('#isbn_issn').val() || ''),
+                    notes: $.trim($('#notes').val() || ''),
+                    currentClass: curClass,
+                    respectManualClass: respectManual,
+                    authors: collectIframeColumnValues('#authorIframe', true),
+                    topics: collectIframeColumnValues('#topicIframe', false)
+                };
+
+                $.ajax({
+                    url: '<?php echo MWB ?>bibliography/ajax_auto_classify.php',
+                    method: 'POST',
+                    contentType: 'application/json; charset=utf-8',
+                    dataType: 'json',
+                    data: JSON.stringify(payload)
+                }).done(function (res) {
+                    if (!res || !res.ok) {
+                        $status.removeClass('text-muted text-success').addClass('text-danger')
+                            .text((res && res.message) ? res.message : 'Gagal membuat klasifikasi otomatis.');
+                        return;
+                    }
+
+                    if (res.classification) {
+                        var $cls = $('#class');
+                        if ($cls.find('option').filter(function () { return $(this).val() === res.classification; }).length === 0) {
+                            $cls.append(new Option(res.classification, res.classification, true, true));
+                        }
+                        isAutoSettingClass = true;
+                        $cls.val(res.classification).trigger('chosen:updated').trigger('liszt:updated').trigger('change');
+                        isAutoSettingClass = false;
+                        $cls.data('auto-classified', res.source !== 'manual_class');
+                    }
+
+                    if (res.call_number) {
+                        $('#callNumber').val(res.call_number);
+                    }
+
+                    $status.empty().removeClass('text-danger text-muted');
+                    $status.addClass(res.source === 'none' ? 'text-danger' : 'text-success');
+                    $status.append($('<span>').text((res.classification ? '✓ ' + res.classification + ' — ' : '') + (res.source_label || 'Selesai')));
+                    if (res.source === 'manual_class') {
+                        var $relink = $('<a href="#" class="ml-2 text-primary font-weight-bold">[Deteksi Ulang Klasifikasi]</a>');
+                        $relink.on('click', function (ev) {
+                            ev.preventDefault();
+                            runAutoClassifyCallNumber(true);
+                        });
+                        $status.append($relink);
+                    }
+                }).fail(function (xhr) {
+                    $status.removeClass('text-muted text-success').addClass('text-danger')
+                        .text('Gagal menghubungi layanan klasifikasi (' + (xhr.status || 'network') + ').');
+                }).always(function () {
+                    $btn.prop('disabled', false).text(origText);
+                });
+            }
+
+            $(document).on('click', '#btnAutoCallNumber', function () {
+                runAutoClassifyCallNumber(false);
             });
 
             $('.removeImage').click(function (e) {

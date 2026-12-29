@@ -372,6 +372,96 @@ async function run() {
     const adminBibHtml = adminBibRes.body.toString('utf8');
     assert.ok(adminBibHtml.includes('PHP 5 for dummies'), 'Admin Bibliographic List must display sample books immediately');
 
+    // Verify Hybrid Auto-Classify & Call Number UI button and AJAX endpoint
+    const addBibFormRes = await httpRequest(`${lanBase}/admin/modules/bibliography/index.php?action=detail`, {}, null, lanJar);
+    assert.strictEqual(addBibFormRes.statusCode, 200, 'Add Bibliography form must return 200');
+    assert.ok(addBibFormRes.body.toString('utf8').includes('btnAutoCallNumber'), 'Bibliography form must include Auto Klasifikasi & Call Number button');
+
+    const autoClassifyPost = async (bodyObj) => {
+      const res = await httpRequest(`${lanBase}/admin/modules/bibliography/ajax_auto_classify.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      }, JSON.stringify(bodyObj), lanJar);
+      assert.strictEqual(res.statusCode, 200, `ajax_auto_classify.php returned ${res.statusCode}`);
+      return JSON.parse(res.body.toString('utf8'));
+    };
+
+    const resNovel = await autoClassifyPost({
+      title: 'Laskar Pelangi',
+      authors: [{ name: 'Andrea Hirata', type: 'p' }],
+      skipOnline: true
+    });
+    assert.strictEqual(resNovel.ok, true);
+    assert.strictEqual(resNovel.classification, '899.221', 'Laskar Pelangi should classify as 899.221');
+    assert.strictEqual(resNovel.call_number, '899.221 Hir l', 'Laskar Pelangi call number must be 899.221 Hir l');
+
+    const resPython = await autoClassifyPost({
+      title: 'Algoritma dan Pemrograman dengan Python',
+      authors: [{ name: 'Munir, Rinaldi', type: 'p' }],
+      skipOnline: true
+    });
+    assert.strictEqual(resPython.ok, true);
+    assert.strictEqual(resPython.classification, '005.133', 'Python book should classify as 005.133');
+    assert.strictEqual(resPython.call_number, '005.133 Mun a', 'Python call number must be 005.133 Mun a');
+
+    const resArticle = await autoClassifyPost({
+      title: 'The Cathedral and the Bazaar',
+      authors: [{ name: 'Raymond, Eric S.', type: 'p' }],
+      topics: ['Linux'],
+      currentClass: '005.4',
+      respectManualClass: true,
+      skipOnline: true
+    });
+    assert.strictEqual(resArticle.classification, '005.4', 'respectManualClass must keep user classification');
+    assert.strictEqual(resArticle.call_number, '005.4 Ray c', 'Call number must skip English article "The"');
+
+    // Also test PHP helper with mocked online Open Library ISBN response + offline fallback
+    const phpClassifyTest = execFileSync(db.phpBin, [
+      '-d', `extension_dir=${path.join(paths.phpDir, 'ext')}`,
+      '-d', 'extension=gd',
+      '-d', 'extension=mysqli',
+      '-d', 'extension=pdo_mysql',
+      '-d', 'extension=mbstring',
+      '-d', 'extension=intl',
+      '-d', 'extension=gettext',
+      '-d', 'extension=fileinfo',
+      '-d', 'extension=openssl',
+      '-d', 'extension=curl',
+      '-r', [
+        "define('INDEX_AUTH', 1);",
+        "require $argv[1] . '/sysconfig.inc.php';",
+        "require $argv[1] . '/admin/modules/bibliography/auto_classify.inc.php';",
+        "$mockOnline = function($url) {",
+        "  if (strpos($url, 'openlibrary.org') !== false) {",
+        "    return json_encode(['ISBN:9780596009304' => ['details' => ['dewey_decimal_class' => ['005.4/32 22']]]]);",
+        "  }",
+        "  return null;",
+        "};",
+        "$r1 = slims_auto_classify_and_build($dbs, ['title' => 'Linux In a Nutshell', 'isbn' => '978-0-596-00930-4', 'authors' => [['name' => 'Siever, Ellen', 'type' => 'p']]], $mockOnline);",
+        "if ($r1['classification'] !== '005.432' || $r1['call_number'] !== '005.432 Sie l' || $r1['source'] !== 'online_isbn_openlibrary') { fwrite(STDERR, json_encode($r1)); exit(2); }",
+        "$mockOffline = function($url) { return null; };",
+        "$r2 = slims_auto_classify_and_build($dbs, ['title' => 'Pengantar Ilmu Perpustakaan', 'isbn' => '9789790118904', 'authors' => [['name' => 'Sulistyo Basuki', 'type' => 'p']]], $mockOffline);",
+        "if ($r2['classification'] !== '020' || $r2['call_number'] !== '020 Bas p') { fwrite(STDERR, json_encode($r2)); exit(3); }",
+        "echo 'PHP_CLASSIFY_OK';"
+      ].join(' '),
+      paths.slimsRoot
+    ], {
+      cwd: paths.slimsRoot,
+      env: {
+        ...process.env,
+        SLIMS_DESKTOP: '1',
+        SLIMS_DATA_DIR: paths.dataRoot,
+        SLIMS_DB_HOST: '127.0.0.1',
+        SLIMS_DB_PORT: String(db.port),
+        SLIMS_DB_NAME: 'slims',
+        SLIMS_DB_USER: 'root',
+        SLIMS_DB_PASS: ''
+      },
+      windowsHide: true,
+      encoding: 'utf8'
+    }).trim();
+    assert.ok(phpClassifyTest.includes('PHP_CLASSIFY_OK'), `Mocked online+offline classification test failed: ${phpClassifyTest}`);
+
     const opacSearchRes = await httpRequest(`${lanBase}/index.php?keywords=Linux&search=search`);
     assert.strictEqual(opacSearchRes.statusCode, 200, 'OPAC search must return 200');
     assert.ok(opacSearchRes.body.toString('utf8').includes('Linux In a Nutshell'), 'OPAC search must find indexed sample books');
