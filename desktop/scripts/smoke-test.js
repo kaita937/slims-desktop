@@ -372,10 +372,12 @@ async function run() {
     const adminBibHtml = adminBibRes.body.toString('utf8');
     assert.ok(adminBibHtml.includes('PHP 5 for dummies'), 'Admin Bibliographic List must display sample books immediately');
 
-    // Verify Hybrid Auto-Classify & Call Number UI button and AJAX endpoint
+    // Verify Hybrid Auto-Classify, Zero-Typing suggestions, & e-DDC Modal Browser UI + AJAX endpoints
     const addBibFormRes = await httpRequest(`${lanBase}/admin/modules/bibliography/index.php?action=detail`, {}, null, lanJar);
     assert.strictEqual(addBibFormRes.statusCode, 200, 'Add Bibliography form must return 200');
-    assert.ok(addBibFormRes.body.toString('utf8').includes('btnAutoCallNumber'), 'Bibliography form must include Auto Klasifikasi & Call Number button');
+    const addBibFormHtml = addBibFormRes.body.toString('utf8');
+    assert.ok(addBibFormHtml.includes('btnAutoCallNumber'), 'Bibliography form must include Auto Klasifikasi & Call Number button');
+    assert.ok(addBibFormHtml.includes('btnOpenEddcModal') && addBibFormHtml.includes('eddcBrowserModal'), 'Bibliography form must include e-DDC modal browser');
 
     const autoClassifyPost = async (bodyObj) => {
       const res = await httpRequest(`${lanBase}/admin/modules/bibliography/ajax_auto_classify.php`, {
@@ -383,6 +385,15 @@ async function run() {
         headers: { 'Content-Type': 'application/json' }
       }, JSON.stringify(bodyObj), lanJar);
       assert.strictEqual(res.statusCode, 200, `ajax_auto_classify.php returned ${res.statusCode}`);
+      return JSON.parse(res.body.toString('utf8'));
+    };
+
+    const eddcSearchPost = async (bodyObj) => {
+      const res = await httpRequest(`${lanBase}/admin/modules/bibliography/ajax_eddc_search.php`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      }, JSON.stringify(bodyObj), lanJar);
+      assert.strictEqual(res.statusCode, 200, `ajax_eddc_search.php returned ${res.statusCode}`);
       return JSON.parse(res.body.toString('utf8'));
     };
 
@@ -394,6 +405,8 @@ async function run() {
     assert.strictEqual(resNovel.ok, true);
     assert.strictEqual(resNovel.classification, '899.221', 'Laskar Pelangi should classify as 899.221');
     assert.strictEqual(resNovel.call_number, '899.221 Hir l', 'Laskar Pelangi call number must be 899.221 Hir l');
+    assert.ok(Array.isArray(resNovel.suggestions) && resNovel.suggestions.length >= 1, 'autoClassify must return clickable zero-typing suggestions');
+    assert.strictEqual(resNovel.suggestions[0].call_number, '899.221 Hir l');
 
     const resPython = await autoClassifyPost({
       title: 'Algoritma dan Pemrograman dengan Python',
@@ -403,6 +416,15 @@ async function run() {
     assert.strictEqual(resPython.ok, true);
     assert.strictEqual(resPython.classification, '005.133', 'Python book should classify as 005.133');
     assert.strictEqual(resPython.call_number, '005.133 Mun a', 'Python call number must be 005.133 Mun a');
+
+    // Expanded e-DDC catalog fallback coverage (e.g. Sejarah Indonesia 959.8 & Teknik Sipil 624)
+    const resHistory = await autoClassifyPost({
+      title: 'Sejarah Indonesia Modern dan Kemerdekaan Nusantara',
+      authors: [{ name: 'Sartono Kartodirdjo', type: 'p' }],
+      skipOnline: true
+    });
+    assert.strictEqual(resHistory.classification, '959.8', 'Indonesian history title must classify as 959.8');
+    assert.strictEqual(resHistory.call_number, '959.8 Kar s');
 
     const resArticle = await autoClassifyPost({
       title: 'The Cathedral and the Bazaar',
@@ -414,6 +436,26 @@ async function run() {
     });
     assert.strictEqual(resArticle.classification, '005.4', 'respectManualClass must keep user classification');
     assert.strictEqual(resArticle.call_number, '005.4 Ray c', 'Call number must skip English article "The"');
+
+    // Verify e-DDC search endpoint: zero-typing recommendations + code lookup + Indonesian keyword + class filter + mst_topic custom
+    const eddcByCode = await eddcSearchPost({
+      q: '297',
+      mainClass: 'all',
+      title: 'Fikih Muamalah Kontemporer',
+      authors: [{ name: 'Ash-Shiddieqy, Hasbi', type: 'p' }]
+    });
+    assert.strictEqual(eddcByCode.ok, true);
+    assert.ok(eddcByCode.recommendations.some((r) => r.ddc === '297.4' && r.call_number === '297.4 Ash f'), 'e-DDC modal must return ready-to-click zero-typing recommendation');
+    assert.ok(eddcByCode.results.some((r) => r.ddc === '297.4' && r.call_number === '297.4 Ash f'), 'e-DDC code search 297 must return 297.4 with pre-built call number');
+
+    const eddcLaw = await eddcSearchPost({ q: 'hukum pidana', mainClass: 'all' });
+    assert.ok(eddcLaw.results.some((r) => r.ddc === '345'), 'e-DDC search "hukum pidana" must find 345');
+
+    const eddcScienceOnly = await eddcSearchPost({ q: '', mainClass: '500' });
+    assert.ok(eddcScienceOnly.results.length > 5 && eddcScienceOnly.results.every((r) => r.main === '500'), 'e-DDC class filter 500 must filter strictly to 5xx');
+
+    const eddcCustomTopics = await eddcSearchPost({ q: 'Python', mainClass: 'custom' });
+    assert.ok(eddcCustomTopics.results.some((r) => r.ddc === '005.133' && r.source === 'custom'), 'e-DDC custom tab must list mst_topic entries with classification');
 
     // Also test PHP helper with mocked online Open Library ISBN response + offline fallback
     const phpClassifyTest = execFileSync(db.phpBin, [

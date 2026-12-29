@@ -1,6 +1,6 @@
 <?php
 /**
- * Hybrid (Online ISBN + Offline DDC Dictionary & Master Subject) Auto Classifier
+ * Hybrid (Online ISBN + Offline DDC Catalog & Master Subject) Auto Classifier
  * and Call Number Builder for SLiMS Bibliography form.
  */
 
@@ -19,6 +19,83 @@ function slims_normalize_ddc(string $raw): string
         return str_replace('/', '', $m[1]);
     }
     return '';
+}
+
+/**
+ * Normalizes plain text into space-padded ASCII lowercase words for fast scoring.
+ */
+function slims_normalize_search_text(string $text): string
+{
+    $stripped = strip_tags($text);
+    $lower = strtolower($stripped);
+    $asciiOnly = preg_replace('/[^a-z0-9]+/', ' ', $lower);
+    return ' ' . trim((string)$asciiOnly) . ' ';
+}
+
+/**
+ * Loads the unified curated e-DDC catalog merged with custom entries from ddc_dictionary.php.
+ */
+function slims_load_ddc_catalog(): array
+{
+    static $cache = null;
+    if ($cache !== null) {
+        return $cache;
+    }
+
+    $byCode = [];
+    $catalogPath = __DIR__ . '/ddc_catalog.php';
+    if (file_exists($catalogPath)) {
+        $cat = require $catalogPath;
+        if (is_array($cat)) {
+            foreach ($cat as $row) {
+                $ddc = (string)($row['ddc'] ?? '');
+                if ($ddc === '') continue;
+                $byCode[$ddc] = [
+                    'ddc' => $ddc,
+                    'main' => (string)($row['main'] ?? (substr($ddc, 0, 1) . '00')),
+                    'label_id' => (string)($row['label_id'] ?? ($row['label'] ?? $ddc)),
+                    'label_en' => (string)($row['label_en'] ?? ''),
+                    'phrases' => array_values((array)($row['phrases'] ?? [])),
+                    'keywords' => array_values((array)($row['keywords'] ?? [])),
+                    'source' => 'eddc',
+                ];
+            }
+        }
+    }
+
+    $dictPath = __DIR__ . '/ddc_dictionary.php';
+    if (file_exists($dictPath)) {
+        $dict = require $dictPath;
+        if (is_array($dict)) {
+            foreach ($dict as $row) {
+                $ddc = (string)($row['ddc'] ?? '');
+                if ($ddc === '') continue;
+                if (!isset($byCode[$ddc])) {
+                    $byCode[$ddc] = [
+                        'ddc' => $ddc,
+                        'main' => substr($ddc, 0, 1) . '00',
+                        'label_id' => (string)($row['label'] ?? $ddc),
+                        'label_en' => '',
+                        'phrases' => array_values((array)($row['phrases'] ?? [])),
+                        'keywords' => array_values((array)($row['keywords'] ?? [])),
+                        'source' => 'eddc',
+                    ];
+                } else {
+                    $byCode[$ddc]['phrases'] = array_values(array_unique(array_merge(
+                        $byCode[$ddc]['phrases'],
+                        (array)($row['phrases'] ?? [])
+                    )));
+                    $byCode[$ddc]['keywords'] = array_values(array_unique(array_merge(
+                        $byCode[$ddc]['keywords'],
+                        (array)($row['keywords'] ?? [])
+                    )));
+                }
+            }
+        }
+    }
+
+    $cache = array_values($byCode);
+    return $cache;
 }
 
 /**
@@ -53,7 +130,7 @@ function slims_extract_author_cutter(array $authors, string $sor = '', string $t
     }
 
     if ($chosenName === '' && trim($sor) !== '') {
-        // Take first contributor from Statement of Responsibility (split on ; / , / & / dan)
+        // Take first contributor from Statement of Responsibility
         $sorParts = preg_split('/\s*[;\/&]\s*|\s+\bdan\b\s+/iu', trim($sor));
         $chosenName = trim((string)($sorParts[0] ?? ''));
     }
@@ -90,13 +167,11 @@ function slims_extract_author_cutter(array $authors, string $sor = '', string $t
                 $words[] = $lettersOnly;
             }
             if (!empty($words)) {
-                // Personal author uses surname (last word); organizational entry uses first significant word
                 $candidateWord = ($authorityType === 'p') ? end($words) : reset($words);
             }
         }
     }
 
-    // Fallback: use first significant word of title
     if ($candidateWord === '' && trim($title) !== '') {
         $titleWords = preg_split('/\s+/u', trim($title)) ?: [];
         foreach ($titleWords as $tw) {
@@ -121,14 +196,21 @@ function slims_extract_author_cutter(array $authors, string $sor = '', string $t
 function slims_extract_title_mark(string $title): string
 {
     $clean = trim($title);
-    // Strip leading quotes, brackets, or punctuation
     $clean = preg_replace('/^[^a-zA-Z0-9]+/u', '', $clean);
-    // Skip leading English articles followed by whitespace ("The Cathedral..." -> "Cathedral...")
     $clean = preg_replace('/\A(?:the|an|a)\s+/iu', '', (string)$clean);
     if (preg_match('/([a-zA-Z0-9])/', (string)$clean, $m)) {
         return strtolower($m[1]);
     }
     return '';
+}
+
+/**
+ * Composes the spaced Call Number string cleanly for SLiMS label printing.
+ */
+function slims_format_call_number(string $ddc, string $authorCutter, string $titleMark): string
+{
+    $parts = array_values(array_filter([$ddc, $authorCutter, $titleMark], fn($p) => $p !== ''));
+    return implode(' ', $parts);
 }
 
 /**
@@ -181,7 +263,7 @@ function slims_lookup_online_ddc_by_isbn(string $isbnRaw, ?callable $httpFetcher
 
     $fetch = $httpFetcher ?: 'slims_default_http_get';
 
-    // 1. Open Library ISBN API (fast JSON with classifications / dewey_decimal_class)
+    // 1. Open Library ISBN API
     $olUrl = 'https://openlibrary.org/api/books?bibkeys=ISBN:' . rawurlencode($isbn) . '&jscmd=details&format=json';
     $olRaw = @$fetch($olUrl, 3);
     if (is_string($olRaw) && $olRaw !== '') {
@@ -201,6 +283,7 @@ function slims_lookup_online_ddc_by_isbn(string $isbnRaw, ?callable $httpFetcher
                 if ($norm !== '') {
                     return [
                         'ddc' => $norm,
+                        'label' => 'ISBN Online (Open Library)',
                         'source' => 'online_isbn_openlibrary',
                         'source_label' => 'ISBN Online (Open Library)',
                         'confidence' => 'high',
@@ -228,6 +311,7 @@ function slims_lookup_online_ddc_by_isbn(string $isbnRaw, ?callable $httpFetcher
                         if ($norm !== '') {
                             return [
                                 'ddc' => $norm,
+                                'label' => 'ISBN Online (Perpusnas RI)',
                                 'source' => 'online_isbn_perpusnas',
                                 'source_label' => 'ISBN Online (Perpusnas RI)',
                                 'confidence' => 'high',
@@ -243,14 +327,89 @@ function slims_lookup_online_ddc_by_isbn(string $isbnRaw, ?callable $httpFetcher
 }
 
 /**
- * Classifies a bibliographic entry offline using mst_topic, local biblio consistency,
- * and the weighted bilingual DDC keyword dictionary.
+ * Scores unified e-DDC entries against title, topics, and notes, returning top matches sorted descending.
  */
-function slims_classify_offline($dbs, string $title, array $topics = [], string $notes = '', ?array $dictionary = null): ?array
+function slims_rank_ddc_candidates(string $title, array $topics = [], string $notes = '', int $limit = 5, ?array $catalog = null): array
+{
+    if ($catalog === null) {
+        $catalog = slims_load_ddc_catalog();
+    }
+
+    $titleHay = slims_normalize_search_text($title);
+    $topicHay = slims_normalize_search_text(implode(' ', $topics));
+    $notesHay = slims_normalize_search_text($notes);
+
+    $ranked = [];
+    foreach ($catalog as $entry) {
+        $score = 0;
+
+        foreach ($entry['phrases'] ?? [] as $phrase) {
+            $needle = slims_normalize_search_text((string)$phrase);
+            if (trim($needle) === '') continue;
+            $wordBoost = max(1, substr_count(trim($needle), ' ') + 1);
+            if (strpos($topicHay, $needle) !== false) $score += 48 * $wordBoost;
+            if (strpos($titleHay, $needle) !== false) $score += 36 * $wordBoost;
+            if (strpos($notesHay, $needle) !== false) $score += 12 * $wordBoost;
+        }
+
+        foreach ($entry['keywords'] ?? [] as $kw) {
+            $needle = slims_normalize_search_text((string)$kw);
+            if (trim($needle) === '') continue;
+            if (strpos($topicHay, $needle) !== false) $score += 20;
+            if (strpos($titleHay, $needle) !== false) $score += 15;
+            if (strpos($notesHay, $needle) !== false) $score += 5;
+        }
+
+        // Also match meaningful words from bilingual labels if not explicitly listed in keywords
+        $labelText = ($entry['label_id'] ?? '') . ' ' . ($entry['label_en'] ?? '');
+        $labelWords = array_unique(array_filter(
+            explode(' ', trim(slims_normalize_search_text($labelText))),
+            fn($w) => strlen($w) >= 4
+        ));
+        foreach ($labelWords as $lw) {
+            $needle = ' ' . $lw . ' ';
+            if (strpos($topicHay, $needle) !== false) $score += 14;
+            if (strpos($titleHay, $needle) !== false) $score += 10;
+            if (strpos($notesHay, $needle) !== false) $score += 3;
+        }
+
+        if ($score > 0) {
+            $ranked[] = [
+                'ddc' => $entry['ddc'],
+                'label' => $entry['label_id'] ?: ($entry['label_en'] ?: $entry['ddc']),
+                'label_en' => $entry['label_en'] ?? '',
+                'score' => $score,
+            ];
+        }
+    }
+
+    usort($ranked, static function ($a, $b) {
+        if ($a['score'] !== $b['score']) {
+            return $b['score'] <=> $a['score'];
+        }
+        return strlen($b['ddc']) <=> strlen($a['ddc']);
+    });
+
+    return array_slice($ranked, 0, max(1, $limit));
+}
+
+/**
+ * Classifies a bibliographic entry offline and returns top match + ordered suggestions.
+ */
+function slims_classify_offline($dbs, string $title, array $topics = [], string $notes = '', ?array $catalog = null): ?array
 {
     $cleanTopics = array_values(array_filter(array_map('trim', $topics), fn($t) => $t !== ''));
+    $suggestions = [];
+    $seenDdc = [];
 
-    // Priority 1: Check mst_topic.classification for selected / typed Subject(s)
+    $pushSuggestion = static function (array $item) use (&$suggestions, &$seenDdc) {
+        $ddc = (string)($item['ddc'] ?? '');
+        if ($ddc === '' || isset($seenDdc[$ddc])) return;
+        $seenDdc[$ddc] = true;
+        $suggestions[] = $item;
+    };
+
+    // 1. Check mst_topic.classification for selected / typed Subject(s)
     if ($dbs && !empty($cleanTopics)) {
         $placeholders = implode(',', array_fill(0, count($cleanTopics), '?'));
         $sql = "SELECT topic, classification FROM mst_topic WHERE topic IN ($placeholders) AND TRIM(COALESCE(classification, '')) <> '' ORDER BY last_update DESC LIMIT 5";
@@ -262,13 +421,13 @@ function slims_classify_offline($dbs, string $title, array $topics = [], string 
                 while ($row = $res->fetch_assoc()) {
                     $norm = slims_normalize_ddc((string)$row['classification']);
                     if ($norm !== '') {
-                        $stmt->close();
-                        return [
+                        $pushSuggestion([
                             'ddc' => $norm,
+                            'label' => $row['topic'],
                             'source' => 'offline_master_topic',
                             'source_label' => 'Master Subject SLiMS (' . $row['topic'] . ')',
                             'confidence' => 'high',
-                        ];
+                        ]);
                     }
                 }
             }
@@ -276,60 +435,22 @@ function slims_classify_offline($dbs, string $title, array $topics = [], string 
         }
     }
 
-    // Load dictionary once
-    if ($dictionary === null) {
-        $dictionary = require __DIR__ . '/ddc_dictionary.php';
-    }
-
-    $normalizeHaystack = static function (string $text): string {
-        $stripped = strip_tags($text);
-        $lower = strtolower($stripped);
-        $asciiOnly = preg_replace('/[^a-z0-9]+/', ' ', $lower);
-        return ' ' . trim((string)$asciiOnly) . ' ';
-    };
-
-    $titleHay = $normalizeHaystack($title);
-    $topicHay = $normalizeHaystack(implode(' ', $cleanTopics));
-    $notesHay = $normalizeHaystack($notes);
-
-    // Priority 2: Curated weighted bilingual DDC dictionary
-    $bestEntry = null;
-    $bestScore = 0;
-
-    foreach ($dictionary as $entry) {
-        $score = 0;
-        foreach ($entry['phrases'] ?? [] as $phrase) {
-            $needle = ' ' . trim((string)preg_replace('/[^a-z0-9]+/', ' ', strtolower((string)$phrase))) . ' ';
-            if (trim($needle) === '') continue;
-            $wordBoost = max(1, substr_count(trim($needle), ' ') + 1);
-            if (strpos($topicHay, $needle) !== false) $score += 48 * $wordBoost;
-            if (strpos($titleHay, $needle) !== false) $score += 36 * $wordBoost;
-            if (strpos($notesHay, $needle) !== false) $score += 12 * $wordBoost;
-        }
-        foreach ($entry['keywords'] ?? [] as $kw) {
-            $needle = ' ' . trim((string)preg_replace('/[^a-z0-9]+/', ' ', strtolower((string)$kw))) . ' ';
-            if (trim($needle) === '') continue;
-            if (strpos($topicHay, $needle) !== false) $score += 20;
-            if (strpos($titleHay, $needle) !== false) $score += 15;
-            if (strpos($notesHay, $needle) !== false) $score += 5;
-        }
-
-        if ($score > $bestScore) {
-            $bestScore = $score;
-            $bestEntry = $entry;
+    // 2. Rank curated e-DDC catalog (covers all 000..999 + Indonesian subdivisions)
+    $rankedDict = slims_rank_ddc_candidates($title, $cleanTopics, $notes, 6, $catalog);
+    foreach ($rankedDict as $cand) {
+        if ($cand['score'] >= 10) {
+            $pushSuggestion([
+                'ddc' => $cand['ddc'],
+                'label' => $cand['label'],
+                'source' => 'offline_dictionary',
+                'source_label' => 'Kamus e-DDC Offline (' . $cand['label'] . ')',
+                'confidence' => $cand['score'] >= 40 ? 'medium' : 'low',
+            ]);
         }
     }
 
-    if ($bestEntry !== null && $bestScore >= 15) {
-        return [
-            'ddc' => $bestEntry['ddc'],
-            'source' => 'offline_dictionary',
-            'source_label' => 'Kamus DDC Offline (' . $bestEntry['label'] . ')',
-            'confidence' => $bestScore >= 40 ? 'medium' : 'low',
-        ];
-    }
-
-    // Priority 3: Local catalog consistency fallback (match significant non-stopword title words in biblio)
+    // 3. Local catalog consistency fallback (match significant title words in existing biblio)
+    $titleHay = slims_normalize_search_text($title);
     $stopwords = [
         'dan', 'atau', 'yang', 'untuk', 'dengan', 'dari', 'pada', 'dalam', 'sebagai', 'tentang',
         'pengantar', 'dasar', 'dasar2', 'teori', 'praktik', 'modul', 'buku', 'panduan', 'ilmu',
@@ -362,7 +483,7 @@ function slims_classify_offline($dbs, string $title, array $topics = [], string 
                 while ($row = $res->fetch_assoc()) {
                     $normDdc = slims_normalize_ddc((string)$row['classification']);
                     if ($normDdc === '') continue;
-                    $rowHay = $normalizeHaystack((string)$row['title']);
+                    $rowHay = slims_normalize_search_text((string)$row['title']);
                     $hits = 0;
                     foreach ($checkTokens as $tok) {
                         if (strpos($rowHay, ' ' . $tok . ' ') !== false) $hits++;
@@ -373,34 +494,129 @@ function slims_classify_offline($dbs, string $title, array $topics = [], string 
                     }
                 }
                 if ($bestLocal !== null) {
-                    $stmt->close();
-                    return [
+                    $pushSuggestion([
                         'ddc' => $bestLocal['ddc'],
+                        'label' => $bestLocal['matched_title'],
                         'source' => 'offline_catalog_match',
                         'source_label' => 'Katalog Lokal Serupa (' . $bestLocal['matched_title'] . ')',
                         'confidence' => 'medium',
-                    ];
+                    ]);
                 }
             }
             $stmt->close();
         }
     }
 
-    // If low dictionary score (<15, e.g. only matched in notes), still surface it cleanly
-    if ($bestEntry !== null && $bestScore > 0) {
-        return [
-            'ddc' => $bestEntry['ddc'],
-            'source' => 'offline_dictionary',
-            'source_label' => 'Kamus DDC Offline (' . $bestEntry['label'] . ')',
-            'confidence' => 'low',
-        ];
+    // 4. Include lower-score e-DDC candidates if still empty
+    if (empty($suggestions) && !empty($rankedDict)) {
+        foreach ($rankedDict as $cand) {
+            $pushSuggestion([
+                'ddc' => $cand['ddc'],
+                'label' => $cand['label'],
+                'source' => 'offline_dictionary',
+                'source_label' => 'Kamus e-DDC Offline (' . $cand['label'] . ')',
+                'confidence' => 'low',
+            ]);
+        }
     }
 
-    return null;
+    if (empty($suggestions)) {
+        return null;
+    }
+
+    $primary = $suggestions[0];
+    $primary['suggestions'] = array_slice($suggestions, 0, 5);
+    return $primary;
 }
 
 /**
- * Full hybrid pipeline returning classification + composed Call Number.
+ * Resolves authors (preserving authority_type from DB/session) and topics for form endpoints.
+ */
+function slims_resolve_form_authors_and_topics($dbs, int $biblioID, array $rawAuthors, array $rawTopics): array
+{
+    $dbAuthors = [];
+    if ($dbs && $biblioID > 0) {
+        $q = @$dbs->query(
+            "SELECT a.author_name, a.authority_type FROM biblio_author AS ba
+             INNER JOIN mst_author AS a ON ba.author_id = a.author_id
+             WHERE ba.biblio_id = {$biblioID} ORDER BY ba.level ASC LIMIT 5"
+        );
+        if ($q) {
+            while ($row = $q->fetch_assoc()) {
+                $dbAuthors[] = [
+                    'name' => trim((string)$row['author_name']),
+                    'type' => strtolower((string)($row['authority_type'] ?: 'p')),
+                ];
+            }
+        }
+    } elseif ($dbs && !empty($_SESSION['biblioAuthor'])) {
+        foreach ($_SESSION['biblioAuthor'] as $sessAuthor) {
+            $aid = (int)($sessAuthor[0] ?? 0);
+            if ($aid <= 0) continue;
+            $q = @$dbs->query("SELECT author_name, authority_type FROM mst_author WHERE author_id = {$aid} LIMIT 1");
+            if ($q && ($row = $q->fetch_assoc())) {
+                $dbAuthors[] = [
+                    'name' => trim((string)$row['author_name']),
+                    'type' => strtolower((string)($row['authority_type'] ?: 'p')),
+                ];
+            }
+        }
+    }
+
+    $typeByName = [];
+    foreach ($dbAuthors as $dba) {
+        $typeByName[strtolower($dba['name'])] = $dba['type'];
+    }
+
+    $authors = [];
+    foreach ($rawAuthors as $a) {
+        if (is_array($a) && !empty($a['name'])) {
+            $name = trim((string)$a['name']);
+            $type = strtolower((string)($a['type'] ?? ($typeByName[strtolower($name)] ?? 'p')));
+            $authors[] = ['name' => $name, 'type' => $type];
+        } elseif (is_string($a) && trim($a) !== '') {
+            $name = trim($a);
+            $authors[] = ['name' => $name, 'type' => $typeByName[strtolower($name)] ?? 'p'];
+        }
+    }
+    if (empty($authors)) {
+        $authors = $dbAuthors;
+    }
+
+    $topics = [];
+    foreach ($rawTopics as $t) {
+        $val = trim((string)$t);
+        if ($val !== '') $topics[] = $val;
+    }
+    if (empty($topics)) {
+        if ($dbs && $biblioID > 0) {
+            $q = @$dbs->query(
+                "SELECT t.topic FROM biblio_topic AS bt
+                 INNER JOIN mst_topic AS t ON bt.topic_id = t.topic_id
+                 WHERE bt.biblio_id = {$biblioID} ORDER BY bt.level ASC"
+            );
+            if ($q) {
+                while ($row = $q->fetch_assoc()) {
+                    $topics[] = trim((string)$row['topic']);
+                }
+            }
+        } elseif ($dbs && !empty($_SESSION['biblioTopic'])) {
+            foreach ($_SESSION['biblioTopic'] as $sessTopic) {
+                $tid = (int)($sessTopic[0] ?? 0);
+                if ($tid <= 0) continue;
+                $q = @$dbs->query("SELECT topic FROM mst_topic WHERE topic_id = {$tid} LIMIT 1");
+                if ($q && ($row = $q->fetch_assoc())) {
+                    $topics[] = trim((string)$row['topic']);
+                }
+            }
+        }
+    }
+
+    return [$authors, array_values(array_filter(array_unique($topics), fn($v) => $v !== ''))];
+}
+
+/**
+ * Full hybrid pipeline returning classification, Call Number, and clickable e-DDC suggestions.
  */
 function slims_auto_classify_and_build($dbs, array $input, ?callable $httpFetcher = null): array
 {
@@ -420,26 +636,35 @@ function slims_auto_classify_and_build($dbs, array $input, ?callable $httpFetche
     $authorCutter = slims_extract_author_cutter($authors, $sor, $title);
     $titleMark = slims_extract_title_mark($title);
 
+    $onlineMatch = null;
+    $offlineResult = slims_classify_offline($dbs, $title, $topics, $notes);
+
     $classResult = null;
     if ($respectManual && $currentClass !== '') {
-        $cleanCur = preg_replace('/^NEW:/i', '', $currentClass);
+        $cleanCur = trim((string)preg_replace('/^NEW:/i', '', $currentClass));
+        $customLabel = trim((string)($input['manualLabel'] ?? ''));
         $classResult = [
-            'ddc' => trim((string)$cleanCur),
+            'ddc' => $cleanCur,
+            'label' => $customLabel !== '' ? $customLabel : 'Pilihan Manual / e-DDC',
             'source' => 'manual_class',
-            'source_label' => 'Menggunakan Klasifikasi pilihan Anda',
+            'source_label' => $customLabel !== ''
+                ? 'e-DDC / Pilihan Anda (' . $customLabel . ')'
+                : 'Menggunakan Klasifikasi pilihan Anda',
             'confidence' => 'high',
         ];
     } else {
         if (!$skipOnline && $isbn !== '') {
-            $classResult = slims_lookup_online_ddc_by_isbn($isbn, $httpFetcher);
+            $onlineMatch = slims_lookup_online_ddc_by_isbn($isbn, $httpFetcher);
         }
-        if ($classResult === null) {
-            $classResult = slims_classify_offline($dbs, $title, $topics, $notes);
-        }
-        if ($classResult === null && $currentClass !== '') {
-            $cleanCur = preg_replace('/^NEW:/i', '', $currentClass);
+        if ($onlineMatch !== null) {
+            $classResult = $onlineMatch;
+        } elseif ($offlineResult !== null) {
+            $classResult = $offlineResult;
+        } elseif ($currentClass !== '') {
+            $cleanCur = trim((string)preg_replace('/^NEW:/i', '', $currentClass));
             $classResult = [
-                'ddc' => trim((string)$cleanCur),
+                'ddc' => $cleanCur,
+                'label' => 'Nilai Saat Ini',
                 'source' => 'manual_class',
                 'source_label' => 'Klasifikasi tidak terdeteksi otomatis; memakai nilai saat ini',
                 'confidence' => 'low',
@@ -448,8 +673,39 @@ function slims_auto_classify_and_build($dbs, array $input, ?callable $httpFetche
     }
 
     $ddc = $classResult ? (string)$classResult['ddc'] : '';
-    $parts = array_values(array_filter([$ddc, $authorCutter, $titleMark], fn($p) => $p !== ''));
-    $callNumber = implode(' ', $parts);
+    $callNumber = slims_format_call_number($ddc, $authorCutter, $titleMark);
+
+    // Build clickable zero-typing suggestion buttons (combining online/manual primary + offline e-DDC alternatives)
+    $rawSuggestions = [];
+    if ($classResult && $ddc !== '') {
+        $rawSuggestions[] = [
+            'ddc' => $ddc,
+            'label' => $classResult['label'] ?? $ddc,
+            'source' => $classResult['source'],
+            'source_label' => $classResult['source_label'],
+        ];
+    }
+    if ($offlineResult && !empty($offlineResult['suggestions'])) {
+        foreach ($offlineResult['suggestions'] as $s) {
+            $rawSuggestions[] = $s;
+        }
+    }
+
+    $suggestions = [];
+    $seenDdc = [];
+    foreach ($rawSuggestions as $s) {
+        $sDdc = (string)($s['ddc'] ?? '');
+        if ($sDdc === '' || isset($seenDdc[$sDdc])) continue;
+        $seenDdc[$sDdc] = true;
+        $suggestions[] = [
+            'ddc' => $sDdc,
+            'label' => (string)($s['label'] ?? $sDdc),
+            'call_number' => slims_format_call_number($sDdc, $authorCutter, $titleMark),
+            'source' => (string)($s['source'] ?? 'offline_dictionary'),
+            'source_label' => (string)($s['source_label'] ?? ''),
+        ];
+        if (count($suggestions) >= 5) break;
+    }
 
     return [
         'ok' => true,
@@ -458,7 +714,8 @@ function slims_auto_classify_and_build($dbs, array $input, ?callable $httpFetche
         'author_cutter' => $authorCutter,
         'title_mark' => $titleMark,
         'source' => $classResult ? $classResult['source'] : 'none',
-        'source_label' => $classResult ? $classResult['source_label'] : 'Topik belum dikenali otomatis — silakan pilih Classification manual lalu klik lagi.',
+        'source_label' => $classResult ? $classResult['source_label'] : 'Topik belum dikenali otomatis — klik "Cari Bagan e-DDC..." untuk memilih.',
         'confidence' => $classResult ? $classResult['confidence'] : 'none',
+        'suggestions' => $suggestions,
     ];
 }

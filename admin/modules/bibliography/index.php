@@ -1017,9 +1017,11 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
     // biblio call_number
     $str_call  = '<div class="form-inline">';
     $str_call .= simbio_form_element::textField('text', 'callNumber', $rec_d['call_number'] ?? '', 'class="form-control mr-2" style="width: 40%;" title="' . __('Sets of ID that put in the book spine.') . '"');
-    $str_call .= '<button type="button" id="btnAutoCallNumber" class="s-btn btn btn-info">' . __('Auto Klasifikasi & Call Number') . '</button>';
+    $str_call .= '<button type="button" id="btnAutoCallNumber" class="s-btn btn btn-info mr-1">' . __('Auto Klasifikasi & Call Number') . '</button>';
+    $str_call .= '<button type="button" id="btnOpenEddcModal" class="s-btn btn btn-default">' . __('Cari Bagan e-DDC...') . '</button>';
     $str_call .= '</div>';
     $str_call .= '<div id="autoCallNumberStatus" class="small text-muted mt-1">' . __('Sets of ID that put in the book spine.') . '</div>';
+    $str_call .= '<div id="autoEddcSuggestions" class="mt-2 d-flex flex-wrap align-items-center" style="gap:6px;"></div>';
     $form->addAnything(__('Call Number'), $str_call);
     // biblio topics
     // $str_input = '<div class="'.$visibility.'"><a class="notAJAX button" href="javascript: openHTMLpop(\''.MWB.'bibliography/pop_topic.php?biblioID='.$rec_d['biblio_id'].'\', 500, 200, \''.__('Subjects/Topics').'\')">'.__('Add Subject(s)').'</a></div>';
@@ -1181,11 +1183,62 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
     }
     // print out the form object
     echo $form->printOut();
-    // javascript
     ?>
+    <div id="eddcBrowserModal" role="dialog" aria-modal="true" aria-labelledby="eddcModalTitle"
+         style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.58); z-index:10550; overflow-y:auto; padding:24px 12px;">
+        <div class="card shadow-lg mx-auto" style="max-width:860px; border-radius:8px; overflow:hidden;">
+            <div class="card-header d-flex justify-content-between align-items-center bg-info text-white py-2 px-3">
+                <strong id="eddcModalTitle" class="mb-0" style="font-size:15px;">Bagan Klasifikasi e-DDC &amp; Subject Lokal (Zero Typing)</strong>
+                <button type="button" id="btnCloseEddcModal" class="btn btn-sm btn-light" aria-label="Tutup">&times; Tutup</button>
+            </div>
+            <div class="card-body p-3">
+                <div id="eddcModalQuickWrap" class="mb-3" style="display:none;">
+                    <div class="small font-weight-bold text-secondary mb-1">Rekomendasi Cepat untuk Buku Ini (Klik langsung tanpa mengetik):</div>
+                    <div id="eddcModalQuickRecs" class="d-flex flex-wrap align-items-center" style="gap:6px;"></div>
+                </div>
+                <div class="form-inline mb-2">
+                    <input type="text" id="eddcSearchInput" class="form-control flex-grow-1 mr-2"
+                           placeholder="Cari nomor DDC (mis. 297, 005.1) atau kata topik (mis. hukum pidana, python, fikih)..." />
+                    <button type="button" id="btnClearEddcSearch" class="btn btn-default btn-sm">Reset</button>
+                </div>
+                <div id="eddcClassTabs" class="d-flex flex-wrap mb-2" style="gap:4px;">
+                    <button type="button" class="btn btn-sm btn-info eddc-tab-btn" data-main="all">Semua</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="000">000 Komputer</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="100">100 Filsafat</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="200">200 Agama</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="300">300 Sosial</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="400">400 Bahasa</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="500">500 Sains</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="600">600 Terapan</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="700">700 Seni</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="800">800 Sastra</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="900">900 Sejarah</button>
+                    <button type="button" class="btn btn-sm btn-outline-primary eddc-tab-btn" data-main="custom">Subject SLiMS Saya</button>
+                </div>
+                <div style="max-height:340px; overflow-y:auto; border:1px solid #dee2e6; border-radius:4px;">
+                    <table class="table table-sm table-hover mb-0" id="eddcResultsTable">
+                        <thead class="thead-light">
+                            <tr>
+                                <th style="width:110px;">Kode DDC</th>
+                                <th>Klasifikasi (Indonesia / Inggris)</th>
+                                <th style="width:125px;">Sumber</th>
+                                <th style="width:165px;">Pratinjau &amp; Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="eddcResultsBody">
+                            <tr><td colspan="4" class="text-center text-muted py-3">Memuat daftar e-DDC...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
     <script type="text/javascript">
         $(document).ready(function () {
             var isAutoSettingClass = false;
+            var eddcActiveMain = 'all';
+            var eddcSearchTimer = null;
+
             // popup pattern
             $('#class').change(function () {
                 if (!isAutoSettingClass) {
@@ -1216,11 +1269,79 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                 return items;
             }
 
-            function runAutoClassifyCallNumber(forceClassify) {
+            function collectFormClassifyPayload() {
+                return {
+                    biblioID: parseInt($('input[name="updateRecordID"]').val() || '0', 10) || 0,
+                    title: $.trim($('#title').val() || ''),
+                    sor: $.trim($('#sor').val() || ''),
+                    isbn: $.trim($('#isbn_issn').val() || ''),
+                    notes: $.trim($('#notes').val() || ''),
+                    authors: collectIframeColumnValues('#authorIframe', true),
+                    topics: collectIframeColumnValues('#topicIframe', false)
+                };
+            }
+
+            function applyClassAndCallNumber(ddc, callNumber, statusText, isAutoMode, activeCode) {
+                if (ddc) {
+                    var $cls = $('#class');
+                    if ($cls.find('option').filter(function () { return $(this).val() === ddc; }).length === 0) {
+                        $cls.append(new Option(ddc, ddc, true, true));
+                    }
+                    isAutoSettingClass = true;
+                    $cls.val(ddc).trigger('chosen:updated').trigger('liszt:updated').trigger('change');
+                    isAutoSettingClass = false;
+                    $cls.data('auto-classified', Boolean(isAutoMode));
+                }
+
+                if (callNumber) {
+                    $('#callNumber').val(callNumber);
+                }
+
+                var $status = $('#autoCallNumberStatus');
+                $status.empty().removeClass('text-danger text-muted').addClass(ddc ? 'text-success' : 'text-danger');
+                $status.append($('<span>').text((ddc ? '✓ ' + ddc + ' — ' : '') + (statusText || 'Selesai')));
+
+                if (activeCode) {
+                    $('#autoEddcSuggestions button[data-ddc]').each(function () {
+                        var $b = $(this);
+                        var isMatch = $b.attr('data-ddc') === activeCode;
+                        $b.toggleClass('btn-success', isMatch).toggleClass('btn-outline-secondary', !isMatch);
+                    });
+                }
+            }
+
+            function renderInlineSuggestionPills(suggestions, activeDdc) {
+                var $wrap = $('#autoEddcSuggestions');
+                $wrap.empty();
+                if (!suggestions || !suggestions.length) return;
+
+                $wrap.append($('<span class="small text-muted mr-1">').text('Rekomendasi cepat (klik ganti):'));
+                $.each(suggestions, function (_, sug) {
+                    var isActive = activeDdc && sug.ddc === activeDdc;
+                    var $pill = $('<button type="button" class="btn btn-sm">')
+                        .attr('data-ddc', sug.ddc)
+                        .addClass(isActive ? 'btn-success' : 'btn-outline-secondary')
+                        .text((isActive ? '✓ ' : '') + sug.ddc + ' • ' + (sug.label || sug.ddc))
+                        .attr('title', 'Klik untuk langsung memakai ' + sug.call_number);
+                    $pill.on('click', function () {
+                        applyClassAndCallNumber(
+                            sug.ddc,
+                            sug.call_number,
+                            sug.source_label || ('Dipilih dari rekomendasi (' + sug.label + ')'),
+                            true,
+                            sug.ddc
+                        );
+                        renderInlineSuggestionPills(suggestions, sug.ddc);
+                    });
+                    $wrap.append($pill);
+                });
+            }
+
+            function runAutoClassifyCallNumber(forceClassify, manualLabel) {
                 var $btn = $('#btnAutoCallNumber');
                 var $status = $('#autoCallNumberStatus');
-                var titleVal = $.trim($('#title').val() || '');
-                if (!titleVal) {
+                var basePayload = collectFormClassifyPayload();
+                if (!basePayload.title) {
                     $status.removeClass('text-success text-muted').addClass('text-danger')
                         .text('Isi kolom Judul (Title) terlebih dahulu sebelum membuat Call Number otomatis.');
                     $('#title').focus();
@@ -1235,19 +1356,13 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                 var origText = $btn.text();
                 $btn.prop('disabled', true).text('Memproses...');
                 $status.removeClass('text-danger text-success').addClass('text-muted')
-                    .text('Memeriksa klasifikasi (ISBN online / kamus DDC lokal)...');
+                    .text('Memeriksa klasifikasi (ISBN online / bagan e-DDC)...');
 
-                var payload = {
-                    biblioID: parseInt($('input[name="updateRecordID"]').val() || '0', 10) || 0,
-                    title: titleVal,
-                    sor: $.trim($('#sor').val() || ''),
-                    isbn: $.trim($('#isbn_issn').val() || ''),
-                    notes: $.trim($('#notes').val() || ''),
+                var payload = $.extend({}, basePayload, {
                     currentClass: curClass,
                     respectManualClass: respectManual,
-                    authors: collectIframeColumnValues('#authorIframe', true),
-                    topics: collectIframeColumnValues('#topicIframe', false)
-                };
+                    manualLabel: manualLabel || ''
+                });
 
                 $.ajax({
                     url: '<?php echo MWB ?>bibliography/ajax_auto_classify.php',
@@ -1262,24 +1377,14 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                         return;
                     }
 
-                    if (res.classification) {
-                        var $cls = $('#class');
-                        if ($cls.find('option').filter(function () { return $(this).val() === res.classification; }).length === 0) {
-                            $cls.append(new Option(res.classification, res.classification, true, true));
-                        }
-                        isAutoSettingClass = true;
-                        $cls.val(res.classification).trigger('chosen:updated').trigger('liszt:updated').trigger('change');
-                        isAutoSettingClass = false;
-                        $cls.data('auto-classified', res.source !== 'manual_class');
-                    }
+                    applyClassAndCallNumber(
+                        res.classification,
+                        res.call_number,
+                        res.source_label || 'Selesai',
+                        res.source !== 'manual_class',
+                        res.classification
+                    );
 
-                    if (res.call_number) {
-                        $('#callNumber').val(res.call_number);
-                    }
-
-                    $status.empty().removeClass('text-danger text-muted');
-                    $status.addClass(res.source === 'none' ? 'text-danger' : 'text-success');
-                    $status.append($('<span>').text((res.classification ? '✓ ' + res.classification + ' — ' : '') + (res.source_label || 'Selesai')));
                     if (res.source === 'manual_class') {
                         var $relink = $('<a href="#" class="ml-2 text-primary font-weight-bold">[Deteksi Ulang Klasifikasi]</a>');
                         $relink.on('click', function (ev) {
@@ -1288,6 +1393,8 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                         });
                         $status.append($relink);
                     }
+
+                    renderInlineSuggestionPills(res.suggestions || [], res.classification);
                 }).fail(function (xhr) {
                     $status.removeClass('text-muted text-success').addClass('text-danger')
                         .text('Gagal menghubungi layanan klasifikasi (' + (xhr.status || 'network') + ').');
@@ -1296,9 +1403,165 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                 });
             }
 
-            $(document).on('click', '#btnAutoCallNumber', function () {
-                runAutoClassifyCallNumber(false);
-            });
+            function selectEddcItem(item) {
+                var code = item.ddc || '';
+                var cn = item.call_number || code;
+                var labelText = item.label_id || item.label_en || code;
+                applyClassAndCallNumber(
+                    code,
+                    cn,
+                    'Dipilih dari e-DDC (' + labelText + ')',
+                    false,
+                    code
+                );
+                var $relink = $('<a href="#" class="ml-2 text-primary font-weight-bold">[Deteksi Ulang Klasifikasi]</a>');
+                $relink.on('click', function (ev) {
+                    ev.preventDefault();
+                    runAutoClassifyCallNumber(true);
+                });
+                $('#autoCallNumberStatus').append($relink);
+                closeEddcModal();
+            }
+
+            function renderEddcModalData(res) {
+                var $quickWrap = $('#eddcModalQuickWrap');
+                var $quick = $('#eddcModalQuickRecs');
+                $quick.empty();
+                var recs = (res && res.recommendations) ? res.recommendations : [];
+                if (recs.length > 0) {
+                    $quickWrap.show();
+                    $.each(recs, function (_, rec) {
+                        var $qBtn = $('<button type="button" class="btn btn-sm btn-outline-primary">')
+                            .text(rec.ddc + ' • ' + rec.label_id + ' → ' + (rec.call_number || rec.ddc));
+                        $qBtn.on('click', function () {
+                            selectEddcItem(rec);
+                        });
+                        $quick.append($qBtn);
+                    });
+                } else {
+                    $quickWrap.hide();
+                }
+
+                var $tbody = $('#eddcResultsBody');
+                $tbody.empty();
+                var rows = (res && res.results) ? res.results : [];
+                if (!rows.length) {
+                    $tbody.append('<tr><td colspan="4" class="text-center text-muted py-3">Tidak ada kode DDC yang cocok dengan pencarian.</td></tr>');
+                    return;
+                }
+
+                $.each(rows, function (_, row) {
+                    var $tr = $('<tr style="cursor:pointer;">');
+                    $tr.append($('<td class="font-weight-bold text-info">').text(row.ddc));
+
+                    var $labelCell = $('<td>');
+                    $labelCell.append($('<div class="font-weight-bold">').text(row.label_id || ''));
+                    if (row.label_en) {
+                        $labelCell.append($('<div class="small text-muted">').text(row.label_en));
+                    }
+                    $tr.append($labelCell);
+
+                    var badgeCls = row.source === 'custom' ? 'badge-primary' : 'badge-secondary';
+                    $tr.append($('<td>').append($('<span class="badge ' + badgeCls + '">').text(row.source_badge || 'e-DDC')));
+
+                    var $actBtn = $('<button type="button" class="btn btn-sm btn-primary eddc-pick-btn">')
+                        .text('Pakai ' + row.ddc);
+                    $actBtn.on('click', function (ev) {
+                        ev.stopPropagation();
+                        selectEddcItem(row);
+                    });
+                    var $actCell = $('<td>').append($actBtn);
+                    if (row.call_number && row.call_number !== row.ddc) {
+                        $actCell.append($('<div class="small text-muted mt-1">').text(row.call_number));
+                    }
+                    $tr.append($actCell);
+
+                    $tr.on('click', function () {
+                        selectEddcItem(row);
+                    });
+                    $tbody.append($tr);
+                });
+            }
+
+            function loadEddcSearch() {
+                var basePayload = collectFormClassifyPayload();
+                var reqData = $.extend({}, basePayload, {
+                    q: $.trim($('#eddcSearchInput').val() || ''),
+                    mainClass: eddcActiveMain
+                });
+
+                $('#eddcResultsBody').html('<tr><td colspan="4" class="text-center text-muted py-3">Mencari bagan e-DDC...</td></tr>');
+                $.ajax({
+                    url: '<?php echo MWB ?>bibliography/ajax_eddc_search.php',
+                    method: 'POST',
+                    contentType: 'application/json; charset=utf-8',
+                    dataType: 'json',
+                    data: JSON.stringify(reqData)
+                }).done(function (res) {
+                    if (!res || !res.ok) {
+                        $('#eddcResultsBody').html('<tr><td colspan="4" class="text-center text-danger py-3">Gagal memuat bagan e-DDC.</td></tr>');
+                        return;
+                    }
+                    renderEddcModalData(res);
+                }).fail(function () {
+                    $('#eddcResultsBody').html('<tr><td colspan="4" class="text-center text-danger py-3">Gagal menghubungi endpoint e-DDC.</td></tr>');
+                });
+            }
+
+            function openEddcModal() {
+                $('#eddcBrowserModal').fadeIn(120);
+                loadEddcSearch();
+                setTimeout(function () {
+                    $('#eddcSearchInput').trigger('focus');
+                }, 140);
+            }
+
+            function closeEddcModal() {
+                $('#eddcBrowserModal').fadeOut(100);
+            }
+
+            $(document).off('.eddcAuto')
+                .on('click.eddcAuto', '#btnAutoCallNumber', function () {
+                    runAutoClassifyCallNumber(false);
+                })
+                .on('click.eddcAuto', '#btnOpenEddcModal', function () {
+                    openEddcModal();
+                })
+                .on('click.eddcAuto', '#btnCloseEddcModal', function () {
+                    closeEddcModal();
+                })
+                .on('click.eddcAuto', '#eddcBrowserModal', function (ev) {
+                    if (ev.target === this) closeEddcModal();
+                })
+                .on('keydown.eddcAuto', function (ev) {
+                    if (ev.key === 'Escape' && $('#eddcBrowserModal').is(':visible')) {
+                        closeEddcModal();
+                    }
+                })
+                .on('click.eddcAuto', '.eddc-tab-btn', function () {
+                    eddcActiveMain = $(this).attr('data-main') || 'all';
+                    $('#eddcClassTabs .eddc-tab-btn').each(function () {
+                        var $t = $(this);
+                        var isCustom = $t.attr('data-main') === 'custom';
+                        var active = $t.attr('data-main') === eddcActiveMain;
+                        $t.removeClass('btn-info btn-primary btn-outline-secondary btn-outline-primary');
+                        if (active) {
+                            $t.addClass(isCustom ? 'btn-primary' : 'btn-info');
+                        } else {
+                            $t.addClass(isCustom ? 'btn-outline-primary' : 'btn-outline-secondary');
+                        }
+                    });
+                    loadEddcSearch();
+                })
+                .on('input.eddcAuto', '#eddcSearchInput', function () {
+                    clearTimeout(eddcSearchTimer);
+                    eddcSearchTimer = setTimeout(loadEddcSearch, 200);
+                })
+                .on('click.eddcAuto', '#btnClearEddcSearch', function () {
+                    $('#eddcSearchInput').val('');
+                    eddcActiveMain = 'all';
+                    $('#eddcClassTabs .eddc-tab-btn[data-main="all"]').trigger('click');
+                });
 
             $('.removeImage').click(function (e) {
                 if (confirm('Are you sure you want to permanently remove this image?')) {
