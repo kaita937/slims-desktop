@@ -308,6 +308,22 @@ if (isset($_POST['updateData'])) {
     }
     addOrUpdateSetting('password_policy_min_length', $password_length);
 
+    // Optional BYOK Free AI settings for Auto DDC Classification (Layer 4)
+    $aiProvider = strtolower(trim((string)($_POST['auto_classify_ai_provider'] ?? 'disabled')));
+    if (!in_array($aiProvider, ['disabled', 'gemini', 'groq'], true)) {
+        $aiProvider = 'disabled';
+    }
+    addOrUpdateSetting('auto_classify_ai_provider', $aiProvider);
+
+    $aiModel = substr(trim(strip_tags((string)($_POST['auto_classify_ai_model'] ?? ''))), 0, 80);
+    addOrUpdateSetting('auto_classify_ai_model', $aiModel);
+
+    if (!empty($_POST['clear_auto_classify_ai_key'])) {
+        addOrUpdateSetting('auto_classify_ai_api_key', '');
+    } elseif (trim((string)($_POST['auto_classify_ai_api_key'] ?? '')) !== '') {
+        addOrUpdateSetting('auto_classify_ai_api_key', trim((string)$_POST['auto_classify_ai_api_key']));
+    }
+
     Plugins::run(Plugins::SYSTEM_AFTER_CONFIG_SAVE);
 
     // write log
@@ -568,6 +584,71 @@ $options[] = array('0', __('No'));
 $form->addSelectList('password_policy_strong', __('Strong Password Policy'), $options, ((int)$sysconf['password_policy_strong']),'class="form-control col-3"');
 
 $form->addTextField('text', 'password_policy_min_length', __('Password Minimum Characters (If Strong Password Policy is Yes)'), (int)$sysconf['password_policy_min_length'], 'style="width: 10%;" class="form-control"');
+
+// Optional BYOK Free AI settings for Auto DDC Classification (Layer 4)
+$savedAiProvider = strtolower(trim((string)($sysconf['auto_classify_ai_provider'] ?? 'disabled')));
+if (!in_array($savedAiProvider, ['disabled', 'gemini', 'groq'], true)) {
+    $savedAiProvider = 'disabled';
+}
+$savedAiKey = trim((string)($sysconf['auto_classify_ai_api_key'] ?? ''));
+$savedAiModel = trim((string)($sysconf['auto_classify_ai_model'] ?? ''));
+
+$aiProviderOptions = [
+    ['disabled', 'Nonaktif (100% Offline e-DDC & ISBN Gratis)'],
+    ['gemini', 'Google Gemini Flash (Free Tier API Key)'],
+    ['groq', 'Groq Cloud (Llama 3.3 Free Tier API Key)'],
+];
+$form->addSelectList(
+    'auto_classify_ai_provider',
+    'Auto-Classification AI (Opsional / BYOK Gratis)',
+    $aiProviderOptions,
+    $savedAiProvider,
+    'class="form-control col-5" id="auto_classify_ai_provider"',
+    'AI hanya dipanggil bila memori lokal & e-DDC belum yakin (hemat kuota gratis).'
+);
+
+$aiKeyHtml  = '<div class="form-inline">';
+$aiKeyHtml .= '<input type="password" name="auto_classify_ai_api_key" id="auto_classify_ai_api_key" class="form-control mr-2" style="width: 45%;" autocomplete="off" placeholder="' . ($savedAiKey !== '' ? '•••••••• (API Key tersimpan — biarkan kosong jika tidak diubah)' : 'Masukkan API Key gratis Gemini / Groq') . '" />';
+$aiKeyHtml .= '<label class="mb-0 small text-muted"><input type="checkbox" name="clear_auto_classify_ai_key" value="1" class="mr-1" /> Hapus API Key tersimpan</label>';
+$aiKeyHtml .= '</div>';
+$form->addAnything('API Key AI Pribadi (Opsional)', $aiKeyHtml);
+
+$aiModelHtml  = '<div class="form-inline">';
+$aiModelHtml .= '<input type="text" name="auto_classify_ai_model" id="auto_classify_ai_model" value="' . htmlspecialchars($savedAiModel, ENT_QUOTES, 'UTF-8') . '" class="form-control mr-2" style="width: 35%;" placeholder="Default: gemini-2.5-flash / llama-3.3-70b-versatile" />';
+$aiModelHtml .= '<button type="button" id="btnTestByokAi" class="btn btn-sm btn-info">Tes Koneksi AI</button>';
+$aiModelHtml .= '</div>';
+$aiModelHtml .= '<div id="byokAiTestStatus" class="small text-muted mt-1">Kosongkan nama model untuk menggunakan model default gratis yang direkomendasikan.</div>';
+$aiModelHtml .= "<script type=\"text/javascript\">
+(function(){
+  $(document).off('click.byokTest').on('click.byokTest', '#btnTestByokAi', function(){
+    var \$btn = $(this);
+    var \$st = $('#byokAiTestStatus');
+    var prov = $('#auto_classify_ai_provider').val() || 'disabled';
+    var key = $.trim($('#auto_classify_ai_api_key').val() || '');
+    var mdl = $.trim($('#auto_classify_ai_model').val() || '');
+    \$btn.prop('disabled', true).text('Menguji...');
+    \$st.removeClass('text-danger text-success').addClass('text-muted').text('Menghubungi API AI...');
+    $.ajax({
+      url: '" . MWB . "bibliography/ajax_ai_test.php',
+      method: 'POST',
+      contentType: 'application/json; charset=utf-8',
+      dataType: 'json',
+      data: JSON.stringify({ provider: prov, apiKey: key || '__KEEP__', model: mdl })
+    }).done(function(res){
+      if (res && res.ok) {
+        \$st.removeClass('text-danger text-muted').addClass('text-success').text('✓ ' + res.message);
+      } else {
+        \$st.removeClass('text-success text-muted').addClass('text-danger').text((res && res.message) ? res.message : 'Gagal menguji koneksi AI.');
+      }
+    }).fail(function(xhr){
+      \$st.removeClass('text-success text-muted').addClass('text-danger').text('Gagal menghubungi endpoint uji AI (' + (xhr.status || 'network') + ').');
+    }).always(function(){
+      \$btn.prop('disabled', false).text('Tes Koneksi AI');
+    });
+  });
+})();
+</script>";
+$form->addAnything('Model AI &amp; Uji Koneksi', $aiModelHtml);
 
 Plugins::run(Plugins::SYSTEM_BEFORE_CONFIGFORM_PRINTOUT, [$form]);
 

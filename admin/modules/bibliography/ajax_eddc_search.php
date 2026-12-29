@@ -53,22 +53,28 @@ $biblioID = (int)($payload['biblioID'] ?? 0);
 $authorCutter = slims_extract_author_cutter($authors, $sor, $title);
 $titleMark = slims_extract_title_mark($title);
 
-// Build top zero-typing recommendations directly from form title/topics/notes
+// Build top zero-typing recommendations directly from local memory + form title/topics/notes
 $recommendations = [];
 $seenRec = [];
 if ($title !== '' || !empty($topics) || $notes !== '') {
-    $offlineRec = slims_classify_offline($dbs, $title, $topics, $notes);
+    $offlineRec = slims_classify_offline($dbs, $title, $topics, $notes, null, $biblioID);
     if ($offlineRec && !empty($offlineRec['suggestions'])) {
         foreach ($offlineRec['suggestions'] as $sug) {
             $ddc = (string)($sug['ddc'] ?? '');
             if ($ddc === '' || isset($seenRec[$ddc])) continue;
             $seenRec[$ddc] = true;
+            $badge = 'Rekomendasi';
+            if ($sug['source'] === 'offline_master_topic') {
+                $badge = 'Subject SLiMS';
+            } elseif ($sug['source'] === 'offline_catalog_memory') {
+                $badge = 'Memori Katalog';
+            }
             $recommendations[] = [
                 'ddc' => $ddc,
                 'label_id' => (string)($sug['label'] ?? $ddc),
                 'label_en' => '',
                 'source' => 'recommended',
-                'source_badge' => ($sug['source'] === 'offline_master_topic') ? 'Subject SLiMS' : 'Rekomendasi',
+                'source_badge' => $badge,
                 'call_number' => slims_format_call_number($ddc, $authorCutter, $titleMark),
             ];
             if (count($recommendations) >= 5) break;
@@ -76,7 +82,7 @@ if ($title !== '' || !empty($topics) || $notes !== '') {
     }
 }
 
-// Merge custom classifications stored in mst_topic + unified e-DDC catalog
+// Merge custom classifications stored in mst_topic + local biblio history + unified 1,000+ e-DDC catalog
 $combined = [];
 $customRows = [];
 if ($qTopic = @$dbs->query("SELECT topic, classification FROM mst_topic WHERE TRIM(COALESCE(classification, '')) <> '' ORDER BY last_update DESC, topic ASC LIMIT 300")) {
@@ -93,6 +99,25 @@ if ($qTopic = @$dbs->query("SELECT topic, classification FROM mst_topic WHERE TR
             'keywords' => [],
             'source' => 'custom',
             'source_badge' => 'Subject SLiMS Saya',
+        ];
+    }
+}
+if ($qBibMem = @$dbs->query("SELECT classification, COUNT(*) AS cnt, MAX(title) AS sample_title FROM biblio WHERE TRIM(COALESCE(classification, '')) <> '' GROUP BY classification ORDER BY cnt DESC, MAX(last_update) DESC LIMIT 120")) {
+    while ($row = $qBibMem->fetch_assoc()) {
+        $norm = slims_normalize_ddc((string)$row['classification']);
+        $ddc = $norm !== '' ? $norm : trim((string)$row['classification']);
+        if ($ddc === '') continue;
+        $cnt = (int)$row['cnt'];
+        $sampleTitle = trim((string)$row['sample_title']);
+        $customRows[] = [
+            'ddc' => $ddc,
+            'main' => preg_match('/^\d/', $ddc) ? (substr($ddc, 0, 1) . '00') : 'custom',
+            'label_id' => $sampleTitle !== '' ? $sampleTitle : $ddc,
+            'label_en' => "Dipakai pada {$cnt} buku di katalog perpustakaan Anda",
+            'phrases' => [$sampleTitle],
+            'keywords' => [],
+            'source' => 'custom',
+            'source_badge' => "Memori Katalog ({$cnt})",
         ];
     }
 }

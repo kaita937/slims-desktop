@@ -44,6 +44,7 @@ $biblioID = (int)($payload['biblioID'] ?? 0);
 );
 
 $result = slims_auto_classify_and_build($dbs, [
+    'biblioID' => $biblioID,
     'title' => (string)($payload['title'] ?? ''),
     'sor' => (string)($payload['sor'] ?? ''),
     'isbn' => (string)($payload['isbn'] ?? ''),
@@ -51,6 +52,8 @@ $result = slims_auto_classify_and_build($dbs, [
     'currentClass' => (string)($payload['currentClass'] ?? ''),
     'respectManualClass' => !empty($payload['respectManualClass']),
     'skipOnline' => !empty($payload['skipOnline']),
+    'forceAi' => !empty($payload['forceAi']),
+    'manualLabel' => (string)($payload['manualLabel'] ?? ''),
     'authors' => $authors,
     'topics' => $topics,
 ]);

@@ -346,6 +346,12 @@ if (isset($_POST['saveData']) AND $can_read AND $can_write) {
                 // execute registered hook
                 Plugins::getInstance()->execute(Plugins::BIBLIOGRAPHY_AFTER_UPDATE, ['data' => array_merge($data, ['biblio_id' => $updateRecordID])]);
 
+                // Self-learning catalog memory: teach empty mst_topic.classification values
+                if ($class !== '') {
+                    require_once MDLBS . 'bibliography/auto_classify.inc.php';
+                    slims_learn_topic_classifications($dbs, $updateRecordID, $class);
+                }
+
                 // update custom data
                 if (isset($custom_data)) {
                     // check if custom data for this record exists
@@ -417,6 +423,11 @@ if (isset($_POST['saveData']) AND $can_read AND $can_write) {
                     foreach ($_SESSION['biblioTopic'] as $topic) {
                         $sql_op->insert('biblio_topic', array('biblio_id' => $last_biblio_id, 'topic_id' => $topic[0], 'level' => $topic[1]));
                     }
+                }
+                // Self-learning catalog memory: teach empty mst_topic.classification values
+                if ($class !== '') {
+                    require_once MDLBS . 'bibliography/auto_classify.inc.php';
+                    slims_learn_topic_classifications($dbs, $last_biblio_id, $class);
                 }
                 // add attachment
                 if ($_SESSION['biblioAttach']) {
@@ -982,8 +993,13 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
     $str_input .= '<div class="col">' . __('Use this for Serial publication') . '</div>';
     $str_input .= '</div>';
     $form->addAnything(__('Frequency'), $str_input);
-    // biblio ISBN/ISSN
-    $form->addTextField('text', 'isbn_issn', __('ISBN/ISSN'), $rec_d['isbn_issn'] ?? '', 'class="form-control" style="width: 40%;"', __('Unique publishing number for each title of publication.'));
+    // biblio ISBN/ISSN + Quick ISBN Metadata & Auto DDC (Layer 1)
+    $str_isbn  = '<div class="form-inline">';
+    $str_isbn .= simbio_form_element::textField('text', 'isbn_issn', $rec_d['isbn_issn'] ?? '', 'class="form-control mr-2" style="width: 40%;" title="' . __('Unique publishing number for each title of publication.') . '"');
+    $str_isbn .= '<button type="button" id="btnFetchIsbnMeta" class="s-btn btn btn-primary">Tarik ISBN &amp; Auto DDC</button>';
+    $str_isbn .= '</div>';
+    $str_isbn .= '<div id="isbnLookupStatus" class="small text-muted mt-1">Scan barcode ISBN (Enter) atau klik tombol untuk menarik Judul, Pengarang, Penerbit, Tahun, Subjek &amp; Call Number otomatis (Open Library + Library of Congress).</div>';
+    $form->addAnything(__('ISBN/ISSN'), $str_isbn);
     // biblio publisher
     $publ_options[] = array('NONE', '');
     if (isset($rec_d['publisher_id'])) {
@@ -1014,11 +1030,16 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
         $cls_options[] = array($rec_d['classification'], $rec_d['classification']);
     }
     $form->addSelectList('class', __('Classification'), $cls_options, $rec_d['classification'] ?? '', 'class="select2" data-src="' . SWB . 'admin/AJAX_lookup_handler.php" data-src-table="new:mst_topic" data-src-cols="classification:classification:topic"');
-    // biblio call_number
+    // biblio call_number + 4-Layer helper toolbar
     $str_call  = '<div class="form-inline">';
     $str_call .= simbio_form_element::textField('text', 'callNumber', $rec_d['call_number'] ?? '', 'class="form-control mr-2" style="width: 40%;" title="' . __('Sets of ID that put in the book spine.') . '"');
     $str_call .= '<button type="button" id="btnAutoCallNumber" class="s-btn btn btn-info mr-1">' . __('Auto Klasifikasi & Call Number') . '</button>';
     $str_call .= '<button type="button" id="btnOpenEddcModal" class="s-btn btn btn-default">' . __('Cari Bagan e-DDC...') . '</button>';
+    $str_call .= '</div>';
+    $str_call .= '<div class="mt-2 d-flex flex-wrap align-items-center" style="gap:6px;">';
+    $str_call .= '<button type="button" id="btnPasteDdcClipboard" class="btn btn-sm btn-outline-dark" title="Ambil angka DDC dari clipboard lalu rakit Call Number otomatis">Tempel DDC Clipboard</button>';
+    $str_call .= '<button type="button" id="btnOpenPerpusnasKdt" class="btn btn-sm btn-outline-secondary" title="Salin ISBN/Judul dan buka OPAC Perpusnas di browser untuk cek KDT buku lokal">Cek KDT Perpusnas &#8599;</button>';
+    $str_call .= '<button type="button" id="btnOpenIddcAi" class="btn btn-sm btn-outline-secondary" title="Salin Judul &amp; Subjek lalu buka asisten iDDC di browser">Tanya iDDC AI &#8599;</button>';
     $str_call .= '</div>';
     $str_call .= '<div id="autoCallNumberStatus" class="small text-muted mt-1">' . __('Sets of ID that put in the book spine.') . '</div>';
     $str_call .= '<div id="autoEddcSuggestions" class="mt-2 d-flex flex-wrap align-items-center" style="gap:6px;"></div>';
@@ -1188,7 +1209,7 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
          style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.58); z-index:10550; overflow-y:auto; padding:24px 12px;">
         <div class="card shadow-lg mx-auto" style="max-width:860px; border-radius:8px; overflow:hidden;">
             <div class="card-header d-flex justify-content-between align-items-center bg-info text-white py-2 px-3">
-                <strong id="eddcModalTitle" class="mb-0" style="font-size:15px;">Bagan Klasifikasi e-DDC &amp; Subject Lokal (Zero Typing)</strong>
+                <strong id="eddcModalTitle" class="mb-0" style="font-size:15px;">Bagan Klasifikasi e-DDC 1.000+ Kelas &amp; Memori Katalog</strong>
                 <button type="button" id="btnCloseEddcModal" class="btn btn-sm btn-light" aria-label="Tutup">&times; Tutup</button>
             </div>
             <div class="card-body p-3">
@@ -1213,7 +1234,14 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                     <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="700">700 Seni</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="800">800 Sastra</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary eddc-tab-btn" data-main="900">900 Sejarah</button>
-                    <button type="button" class="btn btn-sm btn-outline-primary eddc-tab-btn" data-main="custom">Subject SLiMS Saya</button>
+                    <button type="button" class="btn btn-sm btn-outline-primary eddc-tab-btn" data-main="custom">Memori &amp; Subject Saya</button>
+                </div>
+                <div class="d-flex flex-wrap align-items-center justify-content-between small text-muted mb-2" style="gap:6px;">
+                    <span>Buku lokal sangat spesifik belum ketemu?</span>
+                    <div class="d-flex flex-wrap" style="gap:6px;">
+                        <button type="button" class="btn btn-xs btn-sm btn-outline-secondary eddc-shortcut-perpusnas">Cek KDT Perpusnas &#8599;</button>
+                        <button type="button" class="btn btn-xs btn-sm btn-outline-secondary eddc-shortcut-iddc">Tanya iDDC AI &#8599;</button>
+                    </div>
                 </div>
                 <div style="max-height:340px; overflow-y:auto; border:1px solid #dee2e6; border-radius:4px;">
                     <table class="table table-sm table-hover mb-0" id="eddcResultsTable">
@@ -1310,34 +1338,254 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                 }
             }
 
-            function renderInlineSuggestionPills(suggestions, activeDdc) {
+            function renderInlineSuggestionPills(suggestions, activeDdc, aiEnabled, activeSource) {
                 var $wrap = $('#autoEddcSuggestions');
                 $wrap.empty();
-                if (!suggestions || !suggestions.length) return;
+                if ((!suggestions || !suggestions.length) && !aiEnabled) return;
 
-                $wrap.append($('<span class="small text-muted mr-1">').text('Rekomendasi cepat (klik ganti):'));
-                $.each(suggestions, function (_, sug) {
-                    var isActive = activeDdc && sug.ddc === activeDdc;
-                    var $pill = $('<button type="button" class="btn btn-sm">')
-                        .attr('data-ddc', sug.ddc)
-                        .addClass(isActive ? 'btn-success' : 'btn-outline-secondary')
-                        .text((isActive ? '✓ ' : '') + sug.ddc + ' • ' + (sug.label || sug.ddc))
-                        .attr('title', 'Klik untuk langsung memakai ' + sug.call_number);
-                    $pill.on('click', function () {
-                        applyClassAndCallNumber(
-                            sug.ddc,
-                            sug.call_number,
-                            sug.source_label || ('Dipilih dari rekomendasi (' + sug.label + ')'),
-                            true,
-                            sug.ddc
-                        );
-                        renderInlineSuggestionPills(suggestions, sug.ddc);
+                if (suggestions && suggestions.length) {
+                    $wrap.append($('<span class="small text-muted mr-1">').text('Rekomendasi cepat (klik ganti):'));
+                    $.each(suggestions, function (_, sug) {
+                        var isActive = activeDdc && sug.ddc === activeDdc;
+                        var $pill = $('<button type="button" class="btn btn-sm">')
+                            .attr('data-ddc', sug.ddc)
+                            .addClass(isActive ? 'btn-success' : 'btn-outline-secondary')
+                            .text((isActive ? '✓ ' : '') + sug.ddc + ' • ' + (sug.label || sug.ddc))
+                            .attr('title', 'Klik untuk langsung memakai ' + sug.call_number);
+                        $pill.on('click', function () {
+                            applyClassAndCallNumber(
+                                sug.ddc,
+                                sug.call_number,
+                                sug.source_label || ('Dipilih dari rekomendasi (' + sug.label + ')'),
+                                true,
+                                sug.ddc
+                            );
+                            renderInlineSuggestionPills(suggestions, sug.ddc, aiEnabled, sug.source || '');
+                        });
+                        $wrap.append($pill);
                     });
-                    $wrap.append($pill);
+                }
+
+                if (aiEnabled && (!activeSource || activeSource.indexOf('byok_ai_') !== 0)) {
+                    var $aiBtn = $('<button type="button" class="btn btn-sm btn-outline-info">')
+                        .text('Tanya AI ✨')
+                        .attr('title', 'Minta pendapat kedua dari API Key AI gratis Anda (Gemini / Groq)');
+                    $aiBtn.on('click', function () {
+                        runAutoClassifyCallNumber(true, '', true);
+                    });
+                    $wrap.append($aiBtn);
+                }
+            }
+
+            function copyTextToClipboard(text, onDone) {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(text).then(function () {
+                        if (onDone) onDone(true);
+                    }).catch(function () {
+                        if (onDone) onDone(false);
+                    });
+                } else {
+                    var $tmp = $('<textarea>').val(text).css({ position: 'fixed', left: '-9999px' }).appendTo('body');
+                    $tmp[0].select();
+                    var ok = false;
+                    try { ok = document.execCommand('copy'); } catch (e) {}
+                    $tmp.remove();
+                    if (onDone) onDone(ok);
+                }
+            }
+
+            function setSelectOptionIfEmpty(selector, opt) {
+                if (!opt || !opt.value) return;
+                var $el = $(selector);
+                var cur = $.trim($el.val() || '');
+                if (cur !== '' && cur !== 'NONE' && cur !== '0') return;
+                if ($el.find('option').filter(function () { return $(this).val() === String(opt.value); }).length === 0) {
+                    $el.append(new Option(opt.label || opt.value, opt.value, true, true));
+                }
+                $el.val(String(opt.value)).trigger('change').trigger('chosen:updated').trigger('liszt:updated');
+            }
+
+            function runIsbnQuickLookup() {
+                var $btn = $('#btnFetchIsbnMeta');
+                var $status = $('#isbnLookupStatus');
+                var isbnVal = $.trim($('#isbn_issn').val() || '');
+                var digits = isbnVal.replace(/[^0-9Xx]/g, '');
+                if (digits.length !== 10 && digits.length !== 13) {
+                    $status.removeClass('text-success text-muted').addClass('text-danger')
+                        .text('Masukkan ISBN 10 atau 13 digit yang valid terlebih dahulu.');
+                    $('#isbn_issn').focus();
+                    return;
+                }
+
+                var basePayload = collectFormClassifyPayload();
+                var origText = $btn.text();
+                $btn.prop('disabled', true).text('Mencari ISBN...');
+                $status.removeClass('text-danger text-success').addClass('text-muted')
+                    .text('Mengambil metadata & DDC gratis dari Open Library + Library of Congress SRU...');
+
+                $.ajax({
+                    url: '<?php echo MWB ?>bibliography/ajax_isbn_lookup.php',
+                    method: 'POST',
+                    contentType: 'application/json; charset=utf-8',
+                    dataType: 'json',
+                    data: JSON.stringify({
+                        isbn: digits,
+                        biblioID: basePayload.biblioID,
+                        applyRelations: true,
+                        currentTitle: basePayload.title,
+                        currentSor: basePayload.sor,
+                        currentNotes: basePayload.notes,
+                        currentAuthors: basePayload.authors,
+                        currentTopics: basePayload.topics
+                    })
+                }).done(function (res) {
+                    if (!res || !res.ok) {
+                        $status.removeClass('text-muted text-success').addClass('text-danger')
+                            .text((res && res.message) ? res.message : 'Gagal menarik metadata ISBN.');
+                        return;
+                    }
+
+                    if (!res.found || !res.metadata) {
+                        $status.removeClass('text-muted text-success').addClass('text-danger')
+                            .text('ISBN tidak ditemukan di Open Library / Library of Congress (umum untuk buku lokal). Gunakan tombol "Cek KDT Perpusnas ↗" di baris Call Number.');
+                        return;
+                    }
+
+                    var m = res.metadata;
+                    var filled = [];
+                    if (!$.trim($('#title').val() || '') && m.title) { $('#title').val(m.title); filled.push('Judul'); }
+                    if (!$.trim($('#sor').val() || '') && m.sor) { $('#sor').val(m.sor); filled.push('SOR'); }
+                    if (!$.trim($('#year').val() || '') && m.publish_year) { $('#year').val(m.publish_year); filled.push('Tahun'); }
+                    if (!$.trim($('#collation').val() || '') && m.collation) { $('#collation').val(m.collation); filled.push('Kolasi'); }
+                    if (!$.trim($('#notes').val() || '') && m.notes) { $('#notes').val(m.notes); filled.push('Abstrak'); }
+                    if (!$.trim($('#getUrl').val() || '') && m.cover_url) { $('#getUrl').val(m.cover_url); filled.push('URL Sampul'); }
+
+                    if (res.publisher_option) {
+                        var prevPub = $.trim($('#publisherID').val() || '');
+                        setSelectOptionIfEmpty('#publisherID', res.publisher_option);
+                        if (prevPub === '' || prevPub === 'NONE') filled.push('Penerbit');
+                    }
+                    if (res.place_option) {
+                        var prevPlc = $.trim($('#placeID').val() || '');
+                        setSelectOptionIfEmpty('#placeID', res.place_option);
+                        if (prevPlc === '' || prevPlc === 'NONE') filled.push('Kota');
+                    }
+
+                    var qs = basePayload.biblioID > 0 ? ('?biblioID=' + basePayload.biblioID + '&block=1') : '?block=1';
+                    if (res.authors_updated) {
+                        $('#authorIframe').attr('src', '<?php echo MWB ?>bibliography/iframe_author.php' + qs);
+                        filled.push('Pengarang');
+                    }
+                    if (res.topics_updated) {
+                        $('#topicIframe').attr('src', '<?php echo MWB ?>bibliography/iframe_topic.php' + qs);
+                        filled.push('Subjek');
+                    }
+
+                    var srcNames = (m.sources_used && m.sources_used.length) ? m.sources_used.join(' + ') : 'Online';
+                    $status.removeClass('text-danger text-muted').addClass('text-success')
+                        .text('✓ Data ditemukan dari ' + srcNames + (filled.length ? ' — terisi: ' + filled.join(', ') + '.' : ' (kolom teks sudah terisi manual).'));
+
+                    if (res.classify) {
+                        applyClassAndCallNumber(
+                            res.classify.classification,
+                            res.classify.call_number,
+                            res.classify.source_label || 'Klasifikasi & Call Number otomatis selesai',
+                            res.classify.source !== 'manual_class',
+                            res.classify.classification
+                        );
+                        renderInlineSuggestionPills(
+                            res.classify.suggestions || [],
+                            res.classify.classification,
+                            Boolean(res.classify.ai_enabled),
+                            res.classify.source || ''
+                        );
+                    }
+                }).fail(function (xhr) {
+                    $status.removeClass('text-muted text-success').addClass('text-danger')
+                        .text('Gagal menghubungi lookup ISBN (' + (xhr.status || 'network') + ').');
+                }).always(function () {
+                    $btn.prop('disabled', false).text(origText);
                 });
             }
 
-            function runAutoClassifyCallNumber(forceClassify, manualLabel) {
+            function runPasteDdcFromClipboard() {
+                var applyPastedText = function (rawText) {
+                    var str = $.trim(rawText || '');
+                    var match = str.match(/\b(\d{3}(?:\.\d+(?:\/\d+)*)?)\b/);
+                    if (!match) {
+                        str = window.prompt('Tempel atau ketik nomor DDC dari browser (contoh: 297.4 atau 005.133):', '') || '';
+                        match = $.trim(str).match(/(\d{3}(?:\.\d+(?:\/\d+)*)?)/);
+                    }
+                    if (!match) return;
+                    var cleanDdc = match[1].replace(/\//g, '');
+                    var $cls = $('#class');
+                    if ($cls.find('option').filter(function () { return $(this).val() === cleanDdc; }).length === 0) {
+                        $cls.append(new Option(cleanDdc, cleanDdc, true, true));
+                    }
+                    isAutoSettingClass = true;
+                    $cls.val(cleanDdc).trigger('chosen:updated').trigger('liszt:updated').trigger('change');
+                    isAutoSettingClass = false;
+                    $cls.data('auto-classified', false);
+
+                    var basePayload = collectFormClassifyPayload();
+                    $.ajax({
+                        url: '<?php echo MWB ?>bibliography/ajax_auto_classify.php',
+                        method: 'POST',
+                        contentType: 'application/json; charset=utf-8',
+                        dataType: 'json',
+                        data: JSON.stringify($.extend({}, basePayload, {
+                            currentClass: cleanDdc,
+                            respectManualClass: true,
+                            skipOnline: true,
+                            manualLabel: 'Tempel dari Clipboard'
+                        }))
+                    }).done(function (res) {
+                        if (res && res.ok) {
+                            applyClassAndCallNumber(res.classification, res.call_number, res.source_label, false, res.classification);
+                            renderInlineSuggestionPills(res.suggestions || [], res.classification, Boolean(res.ai_enabled), res.source || '');
+                        }
+                    });
+                };
+
+                if (navigator.clipboard && navigator.clipboard.readText) {
+                    navigator.clipboard.readText().then(applyPastedText).catch(function () {
+                        applyPastedText('');
+                    });
+                } else {
+                    applyPastedText('');
+                }
+            }
+
+            function openPerpusnasShortcut() {
+                var isbn = $.trim($('#isbn_issn').val() || '').replace(/[^0-9Xx]/g, '');
+                var title = $.trim($('#title').val() || '');
+                var clipText = isbn || title;
+                if (clipText) {
+                    copyTextToClipboard(clipText, function () {
+                        $('#autoCallNumberStatus').removeClass('text-danger text-success').addClass('text-muted')
+                            .text('Disalin "' + clipText + '" — tekan Ctrl+V di pencarian OPAC Perpusnas, lalu klik "Tempel DDC Clipboard" setelah menyalin nomor klasifikasi.');
+                    });
+                }
+                window.open('https://opac.perpusnas.go.id/', '_blank', 'noopener');
+            }
+
+            function openIddcShortcut() {
+                var base = collectFormClassifyPayload();
+                var parts = [];
+                if (base.title) parts.push('Judul: ' + base.title);
+                if (base.topics && base.topics.length) parts.push('Subjek: ' + base.topics.join(', '));
+                if (base.sor) parts.push('Pengarang: ' + base.sor);
+                var clipText = parts.join(' | ');
+                if (clipText) {
+                    copyTextToClipboard(clipText, function () {
+                        $('#autoCallNumberStatus').removeClass('text-danger text-success').addClass('text-muted')
+                            .text('Judul & subjek sudah disalin — tempel (Ctrl+V) di halaman iDDC, lalu klik "Tempel DDC Clipboard" setelah mendapat kode DDC.');
+                    });
+                }
+                window.open('https://pustakawan.org/iddc.php', '_blank', 'noopener');
+            }
+
+            function runAutoClassifyCallNumber(forceClassify, manualLabel, forceAi) {
                 var $btn = $('#btnAutoCallNumber');
                 var $status = $('#autoCallNumberStatus');
                 var basePayload = collectFormClassifyPayload();
@@ -1354,14 +1602,15 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                 var respectManual = !forceClassify && curClass !== '' && !wasAuto;
 
                 var origText = $btn.text();
-                $btn.prop('disabled', true).text('Memproses...');
+                $btn.prop('disabled', true).text(forceAi ? 'Menanya AI...' : 'Memproses...');
                 $status.removeClass('text-danger text-success').addClass('text-muted')
-                    .text('Memeriksa klasifikasi (ISBN online / bagan e-DDC)...');
+                    .text(forceAi ? 'Meminta rekomendasi AI (Gemini / Groq)...' : 'Memeriksa klasifikasi (memori lokal / ISBN / bagan e-DDC)...');
 
                 var payload = $.extend({}, basePayload, {
                     currentClass: curClass,
-                    respectManualClass: respectManual,
-                    manualLabel: manualLabel || ''
+                    respectManualClass: respectManual && !forceAi,
+                    manualLabel: manualLabel || '',
+                    forceAi: Boolean(forceAi)
                 });
 
                 $.ajax({
@@ -1394,7 +1643,7 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
                         $status.append($relink);
                     }
 
-                    renderInlineSuggestionPills(res.suggestions || [], res.classification);
+                    renderInlineSuggestionPills(res.suggestions || [], res.classification, Boolean(res.ai_enabled), res.source || '');
                 }).fail(function (xhr) {
                     $status.removeClass('text-muted text-success').addClass('text-danger')
                         .text('Gagal menghubungi layanan klasifikasi (' + (xhr.status || 'network') + ').');
@@ -1521,6 +1770,24 @@ if (isset($_GET['action']) && $_GET['action'] == 'history') {
             }
 
             $(document).off('.eddcAuto')
+                .on('click.eddcAuto', '#btnFetchIsbnMeta', function () {
+                    runIsbnQuickLookup();
+                })
+                .on('keydown.eddcAuto', '#isbn_issn', function (ev) {
+                    if (ev.key === 'Enter') {
+                        ev.preventDefault();
+                        runIsbnQuickLookup();
+                    }
+                })
+                .on('click.eddcAuto', '#btnPasteDdcClipboard', function () {
+                    runPasteDdcFromClipboard();
+                })
+                .on('click.eddcAuto', '#btnOpenPerpusnasKdt, .eddc-shortcut-perpusnas', function () {
+                    openPerpusnasShortcut();
+                })
+                .on('click.eddcAuto', '#btnOpenIddcAi, .eddc-shortcut-iddc', function () {
+                    openIddcShortcut();
+                })
                 .on('click.eddcAuto', '#btnAutoCallNumber', function () {
                     runAutoClassifyCallNumber(false);
                 })

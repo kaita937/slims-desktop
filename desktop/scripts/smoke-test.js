@@ -378,6 +378,24 @@ async function run() {
     const addBibFormHtml = addBibFormRes.body.toString('utf8');
     assert.ok(addBibFormHtml.includes('btnAutoCallNumber'), 'Bibliography form must include Auto Klasifikasi & Call Number button');
     assert.ok(addBibFormHtml.includes('btnOpenEddcModal') && addBibFormHtml.includes('eddcBrowserModal'), 'Bibliography form must include e-DDC modal browser');
+    assert.ok(
+      addBibFormHtml.includes('btnFetchIsbnMeta') &&
+      addBibFormHtml.includes('btnPasteDdcClipboard') &&
+      addBibFormHtml.includes('btnOpenPerpusnasKdt') &&
+      addBibFormHtml.includes('btnOpenIddcAi'),
+      'Bibliography form must include all 4-layer quick action controls'
+    );
+    assert.ok(
+      sysCfgHtml.includes('auto_classify_ai_provider') && sysCfgHtml.includes('btnTestByokAi'),
+      'System Configuration page must include optional BYOK AI settings & test button'
+    );
+
+    const isbnInvalidRes = await httpRequest(`${lanBase}/admin/modules/bibliography/ajax_isbn_lookup.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, JSON.stringify({ isbn: '123' }), lanJar);
+    assert.strictEqual(isbnInvalidRes.statusCode, 200, 'ajax_isbn_lookup.php must return 200 for validation error');
+    assert.strictEqual(JSON.parse(isbnInvalidRes.body.toString('utf8')).ok, false, 'Invalid ISBN must be rejected cleanly');
 
     const autoClassifyPost = async (bodyObj) => {
       const res = await httpRequest(`${lanBase}/admin/modules/bibliography/ajax_auto_classify.php`, {
@@ -457,7 +475,100 @@ async function run() {
     const eddcCustomTopics = await eddcSearchPost({ q: 'Python', mainClass: 'custom' });
     assert.ok(eddcCustomTopics.results.some((r) => r.ddc === '005.133' && r.source === 'custom'), 'e-DDC custom tab must list mst_topic entries with classification');
 
-    // Also test PHP helper with mocked online Open Library ISBN response + offline fallback
+    // Test 4-layer PHP engine: 1,000+ e-DDC catalog, Open Library + LOC SRU, Self-Learning Memory, & mocked BYOK AI
+    const phpScript4Layer = [
+      "define('INDEX_AUTH', 1);",
+      "require $argv[1] . '/sysconfig.inc.php';",
+      "require $argv[1] . '/admin/modules/bibliography/auto_classify.inc.php';",
+      // 1. Catalog coverage >= 1,000 unique classes spanning 000..900
+      "$cat = slims_load_ddc_catalog();",
+      "if (count($cat) < 1000) { fwrite(STDERR, 'Expected >=1000 DDC classes, got ' . count($cat)); exit(1); }",
+      "$mains = array_unique(array_column($cat, 'main'));",
+      "foreach (['000','100','200','300','400','500','600','700','800','900'] as $m) { if (!in_array($m, $mains, true)) { fwrite(STDERR, 'Missing main class ' . $m); exit(2); } }",
+      // 2. Existing Open Library 082 test
+      "$mockOnline = function($url) {",
+      "  if (strpos($url, 'openlibrary.org') !== false && strpos($url, 'jscmd=details') !== false) {",
+      "    return json_encode(['ISBN:9780596009304' => ['details' => ['dewey_decimal_class' => ['005.4/32 22']]]]);",
+      "  }",
+      "  return null;",
+      "};",
+      "$r1 = slims_auto_classify_and_build($dbs, ['title' => 'Linux In a Nutshell', 'isbn' => '978-0-596-00930-4', 'authors' => [['name' => 'Siever, Ellen', 'type' => 'p']]], $mockOnline);",
+      "if ($r1['classification'] !== '005.432' || $r1['call_number'] !== '005.432 Sie l' || $r1['source'] !== 'online_isbn_openlibrary') { fwrite(STDERR, json_encode($r1)); exit(3); }",
+      // 3. Offline Indonesian e-DDC check
+      "$mockOffline = function($url) { return null; };",
+      "$r2 = slims_auto_classify_and_build($dbs, ['title' => 'Pengantar Ilmu Perpustakaan', 'isbn' => '9789790118904', 'authors' => [['name' => 'Sulistyo Basuki', 'type' => 'p']]], $mockOffline);",
+      "if ($r2['classification'] !== '020' || $r2['call_number'] !== '020 Bas p') { fwrite(STDERR, json_encode($r2)); exit(4); }",
+      // 4. Open Library metadata + subject mapping (no 082 DDC)
+      "$mockOlSubjects = function($url) {",
+      "  if (strpos($url, 'openlibrary.org') !== false && strpos($url, 'jscmd=data') !== false) {",
+      "    return json_encode(['ISBN:9781234567890' => [",
+      "      'title' => 'Modern Nursing Practice',",
+      "      'by_statement' => 'by Jane Doe',",
+      "      'authors' => [['name' => 'Jane Doe']],",
+      "      'publishers' => [['name' => 'MedPress']],",
+      "      'publish_places' => [['name' => 'London']],",
+      "      'publish_date' => 'May 2023',",
+      "      'number_of_pages' => 320,",
+      "      'subjects' => [['name' => 'Keperawatan'], ['name' => 'Nursing']]",
+      "    ]]);",
+      "  }",
+      "  return null;",
+      "};",
+      "$mOl = slims_fetch_isbn_metadata('978-1-234-56789-0', $mockOlSubjects);",
+      "if (!$mOl || $mOl['title'] !== 'Modern Nursing Practice' || $mOl['publisher'] !== 'MedPress' || $mOl['publish_year'] !== '2023' || $mOl['collation'] !== '320 hlm.') { fwrite(STDERR, 'OL meta failed: ' . json_encode($mOl)); exit(5); }",
+      "$rOlMap = slims_map_isbn_meta_to_ddc($mOl);",
+      "if (!$rOlMap || $rOlMap['source'] !== 'online_isbn_subjects' || strpos($rOlMap['ddc'], '610') !== 0) { fwrite(STDERR, 'OL subject map failed: ' . json_encode($rOlMap)); exit(6); }",
+      // 5. Library of Congress SRU MARCXML (082 + 245 + 100 + 264 + 300 + 650)
+      "$mockLoc = function($url) {",
+      "  if (strpos($url, 'lx2.loc.gov') !== false) {",
+      "    return '<?xml version=\"1.0\"?><searchRetrieveResponse><records><record><recordData><record xmlns=\"http://www.loc.gov/MARC21/slim\">'",
+      "      . '<datafield tag=\"082\"><subfield code=\"a\">624.1/834</subfield></datafield>'",
+      "      . '<datafield tag=\"245\"><subfield code=\"a\">Concrete Design /</subfield><subfield code=\"b\">Structural Basics</subfield><subfield code=\"c\">by John Builder.</subfield></datafield>'",
+      "      . '<datafield tag=\"100\"><subfield code=\"a\">Builder, John,</subfield></datafield>'",
+      "      . '<datafield tag=\"264\"><subfield code=\"a\">New York :</subfield><subfield code=\"b\">EngBooks,</subfield><subfield code=\"c\">2022.</subfield></datafield>'",
+      "      . '<datafield tag=\"300\"><subfield code=\"a\">450 p. :</subfield><subfield code=\"c\">24 cm.</subfield></datafield>'",
+      "      . '<datafield tag=\"650\"><subfield code=\"a\">Reinforced concrete.</subfield></datafield>'",
+      "      . '</record></recordData></record></records></searchRetrieveResponse>';",
+      "  }",
+      "  return null;",
+      "};",
+      "$mLoc = slims_fetch_isbn_metadata('9780000000019', $mockLoc);",
+      "if (!$mLoc || $mLoc['ddc'] !== '624.1834' || $mLoc['ddc_source'] !== 'online_isbn_loc' || $mLoc['publish_year'] !== '2022' || $mLoc['authors'][0]['name'] !== 'Builder, John') { fwrite(STDERR, 'LOC parse failed: ' . json_encode($mLoc)); exit(7); }",
+      // 6. Self-Learning Catalog Memory (learn empty mst_topic, preserve existing, recommend high)
+      "$dbs->query(\"INSERT INTO mst_topic (topic, topic_type, classification, input_date, last_update) VALUES ('ZzzSmokeAsuhanKeperawatan', 't', '', CURDATE(), CURDATE())\");",
+      "$tid = (int)$dbs->insert_id;",
+      "$dbs->query(\"INSERT INTO biblio (title, classification, input_date, last_update) VALUES ('Panduan Uji Memori Lokal 1', '610.73', NOW(), NOW())\");",
+      "$bid = (int)$dbs->insert_id;",
+      "$dbs->query(\"INSERT INTO biblio_topic (biblio_id, topic_id, level) VALUES ($bid, $tid, 1)\");",
+      "slims_learn_topic_classifications($dbs, $bid, '610.73');",
+      "slims_learn_topic_classifications($dbs, $bid, '999');",
+      "$learned = $dbs->query(\"SELECT classification FROM mst_topic WHERE topic_id = $tid\")->fetch_row()[0];",
+      "$memHit = slims_classify_offline($dbs, 'Buku Baru', ['ZzzSmokeAsuhanKeperawatan'], '');",
+      "$dbs->query(\"DELETE FROM biblio_topic WHERE biblio_id = $bid\");",
+      "$dbs->query(\"DELETE FROM biblio WHERE biblio_id = $bid\");",
+      "$dbs->query(\"DELETE FROM mst_topic WHERE topic_id = $tid\");",
+      "if ($learned !== '610.73') { fwrite(STDERR, 'Learn failed/overwrote: ' . $learned); exit(8); }",
+      "if (!$memHit || $memHit['ddc'] !== '610.73' || $memHit['source'] !== 'offline_master_topic') { fwrite(STDERR, 'Memory hit failed: ' . json_encode($memHit)); exit(9); }",
+      // 7. BYOK Free AI (mock Gemini response on ambiguous title + graceful error fallback)
+      "$mockGemini = function($url, $opts) {",
+      "  return json_encode(['candidates' => [['content' => ['parts' => [['text' => '{\"ddc\":\"155.4\",\"label\":\"Psikologi Anak\"}']]]]]] );",
+      "};",
+      "$aiOk = slims_auto_classify_and_build($dbs, [",
+      "  'title' => 'Xyzzy Qwerty Zork',",
+      "  'aiConfig' => ['provider' => 'gemini', 'api_key' => 'test-key', 'model' => 'gemini-2.5-flash'],",
+      "  'httpRequester' => $mockGemini",
+      "]);",
+      "if ($aiOk['classification'] !== '155.4' || $aiOk['source'] !== 'byok_ai_gemini' || !$aiOk['ai_enabled']) { fwrite(STDERR, 'BYOK AI failed: ' . json_encode($aiOk)); exit(10); }",
+      "$mockFail = function() { return null; };",
+      "$aiFail = slims_auto_classify_and_build($dbs, [",
+      "  'title' => 'Xyzzy Qwerty Zork',",
+      "  'aiConfig' => ['provider' => 'groq', 'api_key' => 'test-key', 'model' => 'llama-3.3-70b-versatile'],",
+      "  'httpRequester' => $mockFail",
+      "]);",
+      "if (!$aiFail['ok'] || $aiFail['source'] !== 'none') { fwrite(STDERR, 'BYOK AI fallback failed: ' . json_encode($aiFail)); exit(11); }",
+      "echo 'PHP_CLASSIFY_4LAYER_OK count=' . count($cat);"
+    ].join(' ');
+
     const phpClassifyTest = execFileSync(db.phpBin, [
       '-d', `extension_dir=${path.join(paths.phpDir, 'ext')}`,
       '-d', 'extension=gd',
@@ -469,23 +580,7 @@ async function run() {
       '-d', 'extension=fileinfo',
       '-d', 'extension=openssl',
       '-d', 'extension=curl',
-      '-r', [
-        "define('INDEX_AUTH', 1);",
-        "require $argv[1] . '/sysconfig.inc.php';",
-        "require $argv[1] . '/admin/modules/bibliography/auto_classify.inc.php';",
-        "$mockOnline = function($url) {",
-        "  if (strpos($url, 'openlibrary.org') !== false) {",
-        "    return json_encode(['ISBN:9780596009304' => ['details' => ['dewey_decimal_class' => ['005.4/32 22']]]]);",
-        "  }",
-        "  return null;",
-        "};",
-        "$r1 = slims_auto_classify_and_build($dbs, ['title' => 'Linux In a Nutshell', 'isbn' => '978-0-596-00930-4', 'authors' => [['name' => 'Siever, Ellen', 'type' => 'p']]], $mockOnline);",
-        "if ($r1['classification'] !== '005.432' || $r1['call_number'] !== '005.432 Sie l' || $r1['source'] !== 'online_isbn_openlibrary') { fwrite(STDERR, json_encode($r1)); exit(2); }",
-        "$mockOffline = function($url) { return null; };",
-        "$r2 = slims_auto_classify_and_build($dbs, ['title' => 'Pengantar Ilmu Perpustakaan', 'isbn' => '9789790118904', 'authors' => [['name' => 'Sulistyo Basuki', 'type' => 'p']]], $mockOffline);",
-        "if ($r2['classification'] !== '020' || $r2['call_number'] !== '020 Bas p') { fwrite(STDERR, json_encode($r2)); exit(3); }",
-        "echo 'PHP_CLASSIFY_OK';"
-      ].join(' '),
+      '-r', phpScript4Layer,
       paths.slimsRoot
     ], {
       cwd: paths.slimsRoot,
@@ -502,7 +597,8 @@ async function run() {
       windowsHide: true,
       encoding: 'utf8'
     }).trim();
-    assert.ok(phpClassifyTest.includes('PHP_CLASSIFY_OK'), `Mocked online+offline classification test failed: ${phpClassifyTest}`);
+    assert.ok(phpClassifyTest.includes('PHP_CLASSIFY_4LAYER_OK'), `4-layer classification test failed: ${phpClassifyTest}`);
+    console.log('   ' + phpClassifyTest);
 
     const opacSearchRes = await httpRequest(`${lanBase}/index.php?keywords=Linux&search=search`);
     assert.strictEqual(opacSearchRes.statusCode, 200, 'OPAC search must return 200');
