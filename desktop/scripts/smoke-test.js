@@ -1060,6 +1060,75 @@ async function run() {
         enableSlimsLive: true
       });
       assert.strictEqual(reResolved.slimsRoot, liveRoot, 'resolveAppPaths must boot directly from slims-live when hotfix is active');
+
+      // Verify zero-delay commit-SHA + ETag 304 resolution + HTTP 403 rate-limit fallback
+      const shaHex = 'a'.repeat(40);
+      let apiMode = 'ok';
+      let lastIfNoneMatch = '';
+      const shaServer = http.createServer((req, res) => {
+        const clean = (req.url || '/').split('?')[0];
+        if (clean === '/api/branch') {
+          lastIfNoneMatch = String(req.headers['if-none-match'] || '');
+          if (apiMode === '403') {
+            res.statusCode = 403;
+            return res.end('rate limited');
+          }
+          if (lastIfNoneMatch === '"etag-v1"') {
+            res.statusCode = 304;
+            return res.end();
+          }
+          res.statusCode = 200;
+          res.setHeader('ETag', '"etag-v1"');
+          res.setHeader('Content-Type', 'application/json');
+          return res.end(JSON.stringify({ commit: { sha: shaHex } }));
+        }
+        if (clean === `/raw/${shaHex}/hotfix-manifest.json`) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          return res.end(JSON.stringify({
+            schemaVersion: 1,
+            versions: { [appVersion]: { baseVersion: appVersion, revision: 9, file: 'packages/hotfix-r9.zip', sha256: '1'.repeat(64) } }
+          }));
+        }
+        if (clean === '/fallback/hotfix-manifest.json') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          return res.end(JSON.stringify({
+            schemaVersion: 1,
+            versions: { [appVersion]: { baseVersion: appVersion, revision: 8, file: 'packages/hotfix-r8.zip', sha256: '2'.repeat(64) } }
+          }));
+        }
+        res.statusCode = 404;
+        res.end('not found');
+      });
+      const shaPort = await findFreePort(18999, '127.0.0.1');
+      await new Promise((resolve) => shaServer.listen(shaPort, '127.0.0.1', resolve));
+      try {
+        const shaService = new HotfixService(hfPaths, {
+          appVersion,
+          manifestUrl: `http://127.0.0.1:${shaPort}/fallback/hotfix-manifest.json`,
+          baseRawUrl: `http://127.0.0.1:${shaPort}/fallback/`,
+          branchApiUrl: `http://127.0.0.1:${shaPort}/api/branch`,
+          shaRawPrefix: `http://127.0.0.1:${shaPort}/raw/`
+        });
+        const shaRes1 = await shaService.checkManifest();
+        assert.strictEqual(shaRes1.available, true);
+        assert.strictEqual(shaRes1.entry.revision, 9, 'Commit-SHA path must return latest revision 9');
+        assert.strictEqual(shaRes1.entry.resolvedBaseUrl, `http://127.0.0.1:${shaPort}/raw/${shaHex}/`, 'resolvedBaseUrl must pin exact commit SHA');
+
+        const shaRes2 = await shaService.checkManifest();
+        assert.strictEqual(lastIfNoneMatch, '"etag-v1"', 'Second check must send If-None-Match ETag header');
+        assert.strictEqual(shaRes2.entry.revision, 9, 'HTTP 304 must reuse cached commit SHA cleanly');
+
+        apiMode = '403';
+        const fbRes = await shaService.checkManifest();
+        assert.strictEqual(fbRes.available, true);
+        assert.strictEqual(fbRes.entry.revision, 8, 'HTTP 403 rate-limit must fall back to branch raw manifest URL');
+        assert.strictEqual(fbRes.entry.resolvedBaseUrl, undefined, 'Fallback path must not attach stale SHA resolvedBaseUrl');
+        console.log('   HOTFIX_SHA_ETAG_FALLBACK_OK');
+      } finally {
+        await new Promise((resolve) => shaServer.close(resolve));
+      }
     } finally {
       await new Promise((resolve) => hfHttpServer.close(resolve));
       safeRemoveDir(hfSandbox);

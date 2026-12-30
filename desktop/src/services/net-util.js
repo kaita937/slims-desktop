@@ -8,7 +8,7 @@ function getTransport(urlStr) {
   return /^http:\/\//i.test(urlStr) ? http : https;
 }
 
-function fetchJson(urlStr, options = {}) {
+function fetchJsonWithMeta(urlStr, options = {}) {
   const userAgent = options.userAgent || 'SLiMS-Desktop';
   const timeoutMs = options.timeoutMs || 15000;
   const maxRedirects = options.maxRedirects || 6;
@@ -34,6 +34,10 @@ function fetchJson(urlStr, options = {}) {
           const nextUrl = new URL(res.headers.location, targetUrl).toString();
           return follow(nextUrl, redirects + 1);
         }
+        if (res.statusCode === 304) {
+          res.resume();
+          return resolve({ statusCode: 304, headers: res.headers, data: null });
+        }
         if (res.statusCode !== 200) {
           res.resume();
           return reject(new Error(`Server merespons HTTP ${res.statusCode}`));
@@ -42,7 +46,8 @@ function fetchJson(urlStr, options = {}) {
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           try {
-            resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            resolve({ statusCode: 200, headers: res.headers, data });
           } catch (err) {
             reject(err);
           }
@@ -58,6 +63,10 @@ function fetchJson(urlStr, options = {}) {
 
     follow(urlStr);
   });
+}
+
+function fetchJson(urlStr, options = {}) {
+  return fetchJsonWithMeta(urlStr, options).then((res) => res.data);
 }
 
 function downloadFile(urlStr, destPath, options = {}) {
@@ -149,5 +158,6 @@ function downloadFile(urlStr, destPath, options = {}) {
 
 module.exports = {
   fetchJson,
+  fetchJsonWithMeta,
   downloadFile
 };

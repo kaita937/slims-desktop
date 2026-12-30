@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
-const { fetchJson, downloadFile } = require('./net-util');
+const { fetchJson, fetchJsonWithMeta, downloadFile } = require('./net-util');
 const { applyHotfixMigrationFiles } = require('./migrations');
 const {
   rawFs,
@@ -13,8 +13,12 @@ const {
   extractZipFast
 } = require('./portable-fs');
 
-const DEFAULT_HOTFIX_MANIFEST_URL = 'https://raw.githubusercontent.com/kaita937/slims-desktop/hotfix-channel/hotfix-manifest.json';
-const DEFAULT_HOTFIX_BASE_URL = 'https://raw.githubusercontent.com/kaita937/slims-desktop/hotfix-channel/';
+const DEFAULT_HOTFIX_REPO = 'kaita937/slims-desktop';
+const DEFAULT_HOTFIX_BRANCH = 'hotfix-channel';
+const DEFAULT_HOTFIX_MANIFEST_URL = `https://raw.githubusercontent.com/${DEFAULT_HOTFIX_REPO}/${DEFAULT_HOTFIX_BRANCH}/hotfix-manifest.json`;
+const DEFAULT_HOTFIX_BASE_URL = `https://raw.githubusercontent.com/${DEFAULT_HOTFIX_REPO}/${DEFAULT_HOTFIX_BRANCH}/`;
+const DEFAULT_HOTFIX_BRANCH_API_URL = `https://api.github.com/repos/${DEFAULT_HOTFIX_REPO}/branches/${DEFAULT_HOTFIX_BRANCH}`;
+const DEFAULT_HOTFIX_SHA_RAW_PREFIX = `https://raw.githubusercontent.com/${DEFAULT_HOTFIX_REPO}/`;
 
 function computeFileSha256(filePath) {
   return new Promise((resolve, reject) => {
@@ -93,6 +97,9 @@ class HotfixService {
     this.appVersion = options.appVersion || paths.appVersion || '9.8.0';
     this.manifestUrl = options.manifestUrl || process.env.SLIMS_HOTFIX_MANIFEST_URL || DEFAULT_HOTFIX_MANIFEST_URL;
     this.baseRawUrl = options.baseRawUrl || process.env.SLIMS_HOTFIX_BASE_URL || DEFAULT_HOTFIX_BASE_URL;
+    const isDefaultManifest = this.manifestUrl === DEFAULT_HOTFIX_MANIFEST_URL;
+    this.branchApiUrl = options.branchApiUrl || process.env.SLIMS_HOTFIX_BRANCH_API_URL || (isDefaultManifest ? DEFAULT_HOTFIX_BRANCH_API_URL : '');
+    this.shaRawPrefix = options.shaRawPrefix || process.env.SLIMS_HOTFIX_SHA_RAW_PREFIX || DEFAULT_HOTFIX_SHA_RAW_PREFIX;
     this.getMainWindow = options.getMainWindow || (() => null);
     this.getDbService = options.getDbService || (() => null);
     this.stopWebServer = options.stopWebServer || (async () => {});
@@ -106,6 +113,87 @@ class HotfixService {
 
   get lastVersionMarkerPath() {
     return path.join(this.paths.hotfixDir, 'last-app-version.txt');
+  }
+
+  get branchCachePath() {
+    return path.join(this.paths.hotfixDir, 'branch-cache.json');
+  }
+
+  _readBranchCache() {
+    try {
+      if (!fs.existsSync(this.branchCachePath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(this.branchCachePath, 'utf8'));
+      if (parsed && /^[0-9a-f]{40}$/i.test(String(parsed.sha || ''))) {
+        return {
+          sha: String(parsed.sha).toLowerCase(),
+          etag: String(parsed.etag || '')
+        };
+      }
+    } catch {
+      // Ignore corrupt cache and fetch fresh
+    }
+    return null;
+  }
+
+  _writeBranchCache(sha, etag = '') {
+    try {
+      fs.mkdirSync(this.paths.hotfixDir, { recursive: true });
+      fs.writeFileSync(this.branchCachePath, JSON.stringify({
+        sha: String(sha).toLowerCase(),
+        etag: String(etag || ''),
+        updatedAt: new Date().toISOString()
+      }, null, 2), 'utf8');
+    } catch {
+      // Non-fatal cache write failure
+    }
+  }
+
+  async _resolveFreshManifestTarget() {
+    if (!this.branchApiUrl) {
+      return { manifestUrl: this.manifestUrl, baseUrl: this.baseRawUrl, sha: '', notFound: false };
+    }
+
+    const cached = this._readBranchCache();
+    const headers = { 'Cache-Control': 'no-cache' };
+    if (cached && cached.etag) {
+      headers['If-None-Match'] = cached.etag;
+    }
+
+    try {
+      const res = await fetchJsonWithMeta(this.branchApiUrl, {
+        userAgent: this.userAgent,
+        headers,
+        timeoutMs: 10000
+      });
+
+      let sha = '';
+      if (res.statusCode === 304 && cached) {
+        sha = cached.sha;
+      } else if (res.data && res.data.commit && res.data.commit.sha) {
+        const candidate = String(res.data.commit.sha).trim().toLowerCase();
+        if (/^[0-9a-f]{40}$/.test(candidate)) {
+          sha = candidate;
+          this._writeBranchCache(sha, (res.headers && res.headers.etag) || '');
+        }
+      }
+
+      if (sha) {
+        const prefix = this.shaRawPrefix.endsWith('/') ? this.shaRawPrefix : `${this.shaRawPrefix}/`;
+        return {
+          manifestUrl: `${prefix}${sha}/hotfix-manifest.json`,
+          baseUrl: `${prefix}${sha}/`,
+          sha,
+          notFound: false
+        };
+      }
+    } catch (err) {
+      if (/HTTP 404/i.test(String(err && err.message))) {
+        return { manifestUrl: this.manifestUrl, baseUrl: this.baseRawUrl, sha: '', notFound: true };
+      }
+      // Fall back to raw branch URL on rate-limit (403/429), timeout, or proxy error
+    }
+
+    return { manifestUrl: this.manifestUrl, baseUrl: this.baseRawUrl, sha: '', notFound: false };
   }
 
   get liveDirForCurrentVersion() {
@@ -309,29 +397,57 @@ class HotfixService {
   }
 
   async checkManifest() {
-    const sep = this.manifestUrl.includes('?') ? '&' : '?';
-    const urlWithBypass = `${this.manifestUrl}${sep}t=${Date.now()}`;
     const state = this.readState();
+    const target = await this._resolveFreshManifestTarget();
+    if (target.notFound) {
+      return { available: false, state, entry: null };
+    }
 
-    let manifest;
+    let manifest = null;
+    let resolvedBaseUrl = target.sha ? target.baseUrl : '';
+
+    // Primary fetch (immutable commit-SHA URL when available -> 0s CDN delay)
     try {
-      manifest = await fetchJson(urlWithBypass, {
+      const sep = target.manifestUrl.includes('?') ? '&' : '?';
+      const urlToFetch = target.sha ? target.manifestUrl : `${target.manifestUrl}${sep}t=${Date.now()}`;
+      manifest = await fetchJson(urlToFetch, {
         userAgent: this.userAgent,
         headers: { 'Cache-Control': 'no-cache' }
       });
     } catch (err) {
-      // Branch/channel may not exist yet before the first hotfix is published
-      if (/HTTP 404/i.test(String(err && err.message))) {
-        return { available: false, state, entry: null };
+      // If commit-SHA fetch fails, fall back cleanly to the branch manifest URL
+      if (target.sha) {
+        resolvedBaseUrl = '';
+        const sep = this.manifestUrl.includes('?') ? '&' : '?';
+        try {
+          manifest = await fetchJson(`${this.manifestUrl}${sep}t=${Date.now()}`, {
+            userAgent: this.userAgent,
+            headers: { 'Cache-Control': 'no-cache' }
+          });
+        } catch (fallbackErr) {
+          if (/HTTP 404/i.test(String(fallbackErr && fallbackErr.message))) {
+            return { available: false, state, entry: null };
+          }
+          throw fallbackErr;
+        }
+      } else {
+        // Branch/channel may not exist yet before the first hotfix is published
+        if (/HTTP 404/i.test(String(err && err.message))) {
+          return { available: false, state, entry: null };
+        }
+        throw err;
       }
-      throw err;
     }
 
-    const entry = manifest && manifest.versions && manifest.versions[this.appVersion];
+    const rawEntry = manifest && manifest.versions && manifest.versions[this.appVersion];
 
-    if (!entry || Number(entry.revision || 0) <= Number(state.appliedRevision || 0)) {
+    if (!rawEntry || Number(rawEntry.revision || 0) <= Number(state.appliedRevision || 0)) {
       return { available: false, state, entry: null };
     }
+
+    const entry = resolvedBaseUrl
+      ? { ...rawEntry, resolvedBaseUrl, resolvedSha: target.sha }
+      : rawEntry;
 
     return { available: true, state, entry };
   }
@@ -342,7 +458,7 @@ class HotfixService {
     }
 
     fs.mkdirSync(this.paths.hotfixDir, { recursive: true });
-    const zipUrl = entry.url || new URL(entry.file, this.baseRawUrl).toString();
+    const zipUrl = entry.url || new URL(entry.file, entry.resolvedBaseUrl || this.baseRawUrl).toString();
     const zipPath = path.join(this.paths.hotfixDir, `hotfix-${this.appVersion}-r${entry.revision}.zip`);
     const stagedDir = path.join(this.paths.hotfixDir, `staged-r${entry.revision}-${Date.now()}`);
 
