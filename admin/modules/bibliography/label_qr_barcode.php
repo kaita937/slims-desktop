@@ -226,7 +226,7 @@ if ($view === 'settings') {
       <div class="menuBoxInner printIcon">
         <div class="per_title d-flex flex-wrap align-items-center justify-content-between">
           <h2>Pengaturan Label QRCode Special</h2>
-          <a href="<?php echo $selfUrl; ?>" class="btn btn-sm btn-outline-secondary notAJAX">&larr; Kembali ke Daftar Cetak Label</a>
+          <a href="<?php echo $selfUrl; ?>" class="btn btn-sm btn-outline-secondary">&larr; Kembali ke Daftar Cetak Label</a>
         </div>
       </div>
     </div>
@@ -455,7 +455,7 @@ if ($view === 'settings') {
             <button type="button" class="btn btn-outline-danger" id="btnResetLqrs">Reset ke Default</button>
             <span id="lqrsSaveStatus" class="small text-muted"></span>
           </div>
-          <a href="<?php echo $selfUrl; ?>" class="btn btn-secondary notAJAX">&larr; Kembali ke Daftar</a>
+          <a href="<?php echo $selfUrl; ?>" class="btn btn-secondary">&larr; Kembali ke Daftar</a>
         </div>
       </form>
     </div>

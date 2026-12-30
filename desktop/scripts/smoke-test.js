@@ -633,8 +633,9 @@ async function run() {
       lqrsSetHtml.includes('lqrsSimStage') &&
       lqrsSetHtml.includes('Standar A4 2 Kolom') &&
       lqrsSetHtml.includes('Tom &amp; Jerry 121') &&
-      lqrsSetHtml.includes('ddc-bg-hex'),
-      'Label QRCode Special settings view must include live cm simulation, presets, and DDC color controls'
+      lqrsSetHtml.includes('ddc-bg-hex') &&
+      !lqrsSetHtml.includes('notAJAX'),
+      'Label QRCode Special settings view must include live cm simulation, presets, DDC color controls, and AJAX back links (no notAJAX)'
     );
 
     const lqrsToggleRes = await httpRequest(`${lanBase}/admin/modules/bibliography/label_qr_barcode.php?action=quick_toggle`, {
