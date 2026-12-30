@@ -1138,6 +1138,33 @@ async function run() {
     const updaterSrc = fs.readFileSync(path.join(desktopDir, 'src', 'services', 'updater.js'), 'utf8');
     assert.ok(updaterSrc.includes('autoUpdater.installDirectory'), 'NSIS updater must pass running installDirectory to keep upgrades in-place');
     assert.ok(updaterSrc.includes('autoUpdater.quitAndInstall(true, true)'), 'NSIS auto-update must run silently in-place so existing shortcuts stay intact');
+    assert.ok(updaterSrc.includes('_spawnNsisOverlay') && updaterSrc.indexOf('_spawnNsisOverlay') < updaterSrc.indexOf('autoUpdater.quitAndInstall(true, true)'), 'NSIS updater must launch loading overlay before quitAndInstall');
+    assert.ok(updaterSrc.includes("'-Mode', 'portable'") && updaterSrc.includes("'-TargetVersion'"), 'Portable updater must pass -Mode portable and -TargetVersion to loading overlay script');
+    const portScriptSrc = fs.readFileSync(paths.portableUpdateScriptPath, 'utf8');
+    assert.ok(portScriptSrc.includes('nsis-watch') && portScriptSrc.includes('$form.TopMost = $true'), 'Update overlay script must support nsis-watch and TopMost loading dialog');
+    // Sandbox test portable replace with -Silent -NoRelaunch (verifies data/ & portable.flag preserved)
+    const pUpdBox = path.join(desktopDir, '.tmp', 'portable-apply-sandbox');
+    safeRemoveDir(pUpdBox);
+    const pStage = path.join(pUpdBox, 'stage');
+    const pTarget = path.join(pUpdBox, 'target');
+    fs.mkdirSync(path.join(pStage), { recursive: true });
+    fs.mkdirSync(path.join(pTarget, 'data', 'mariadb'), { recursive: true });
+    fs.writeFileSync(path.join(pStage, 'SLiMS Desktop.exe'), 'new-exe-v2');
+    fs.writeFileSync(path.join(pTarget, 'SLiMS Desktop.exe'), 'old-exe-v1');
+    fs.writeFileSync(path.join(pTarget, 'portable.flag'), 'portable');
+    fs.writeFileSync(path.join(pTarget, 'data', 'mariadb', 'keep.db'), 'keep-me');
+    execFileSync('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass',
+      '-File', paths.portableUpdateScriptPath,
+      '-Mode', 'portable', '-AppPid', '0',
+      '-StageDir', pStage, '-TargetDir', pTarget,
+      '-ExeName', 'SLiMS Desktop.exe', '-TargetVersion', '9.8.8',
+      '-NoRelaunch', '-Silent'
+    ], { windowsHide: true, timeout: 20000 });
+    assert.strictEqual(fs.readFileSync(path.join(pTarget, 'SLiMS Desktop.exe'), 'utf8'), 'new-exe-v2', 'Portable updater script must replace exe');
+    assert.strictEqual(fs.readFileSync(path.join(pTarget, 'data', 'mariadb', 'keep.db'), 'utf8'), 'keep-me', 'Portable updater script must preserve data/');
+    assert.strictEqual(fs.existsSync(path.join(pTarget, 'portable.flag')), true, 'Portable updater script must preserve portable.flag');
+    safeRemoveDir(pUpdBox);
     const nshSrc = fs.readFileSync(path.join(desktopDir, 'build', 'installer.nsh'), 'utf8');
     assert.ok(nshSrc.includes('!macro customInit') && nshSrc.includes('setInstallModePerAllUsers') && nshSrc.includes('setInstallModePerUser'), 'installer.nsh must lock auto-update scope to the active install directory');
     const mainSrc = fs.readFileSync(path.join(desktopDir, 'src', 'main.js'), 'utf8');

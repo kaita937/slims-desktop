@@ -88,6 +88,42 @@ class UpdaterService {
     return this.progressWin;
   }
 
+  _setIndeterminate(heading, detail) {
+    if (!this.progressWin || this.progressWin.isDestroyed()) return;
+    this.progressWin.webContents.executeJavaScript(
+      `window.updateProgress && window.updateProgress(${JSON.stringify(heading)}, ${JSON.stringify(detail)}, 35);`
+    ).catch(() => {});
+  }
+
+  _spawnNsisOverlay({ installDir, targetVer }) {
+    try {
+      const scriptSrc = this.paths && this.paths.portableUpdateScriptPath;
+      if (!scriptSrc || !fs.existsSync(scriptSrc)) return;
+      const runId = Date.now();
+      const tempScriptPath = path.join(os.tmpdir(), `slims-nsis-watch-${runId}.ps1`);
+      fs.copyFileSync(scriptSrc, tempScriptPath);
+      const exeName = path.basename(process.execPath || 'SLiMS Desktop.exe');
+      const child = spawn('powershell.exe', [
+        '-NoProfile',
+        '-ExecutionPolicy', 'Bypass',
+        '-WindowStyle', 'Hidden',
+        '-File', tempScriptPath,
+        '-Mode', 'nsis-watch',
+        '-AppPid', String(process.pid),
+        '-TargetDir', installDir,
+        '-ExeName', exeName,
+        '-TargetVersion', String(targetVer || '')
+      ], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.unref();
+    } catch {
+      // Never block silent NSIS install if overlay window fails to spawn
+    }
+  }
+
   _setProgress(heading, detail, percent) {
     if (!this.progressWin || this.progressWin.isDestroyed()) return;
     this.progressWin.webContents.executeJavaScript(
@@ -125,11 +161,22 @@ class UpdaterService {
         return;
       }
 
+      if (manual) {
+        this._openProgressWindow('Memeriksa Pembaruan...');
+        this._setIndeterminate('Memeriksa pembaruan terbaru...', 'Menghubungi GitHub Releases & saluran perbaikan...');
+      }
+
       let fullHandled = false;
-      if (this.paths.isPortable || process.env.SLIMS_FORCE_PORTABLE_UPDATER_TEST) {
-        fullHandled = await this._checkPortableUpdate({ manual });
-      } else if (this.paths.isPackaged) {
-        fullHandled = await this._checkNsisUpdate({ manual });
+      try {
+        if (this.paths.isPortable || process.env.SLIMS_FORCE_PORTABLE_UPDATER_TEST) {
+          fullHandled = await this._checkPortableUpdate({ manual });
+        } else if (this.paths.isPackaged) {
+          fullHandled = await this._checkNsisUpdate({ manual });
+        }
+      } finally {
+        if (manual && !this._installAccepted) {
+          this._closeProgressWindow();
+        }
       }
 
       if (fullHandled) return;
@@ -201,6 +248,7 @@ class UpdaterService {
       return false;
     }
 
+    this._closeProgressWindow();
     const choice = dialog.showMessageBoxSync(this.getMainWindow() || undefined, {
       type: 'info',
       title: 'Pembaruan SLiMS Desktop Tersedia',
@@ -266,11 +314,13 @@ class UpdaterService {
         '-ExecutionPolicy', 'Bypass',
         '-WindowStyle', 'Hidden',
         '-File', tempScriptPath,
+        '-Mode', 'portable',
         '-AppPid', String(process.pid),
         '-StageDir', stageDir,
         '-TargetDir', targetDir,
         '-ExeName', exeName,
-        '-ZipPath', zipPath
+        '-ZipPath', zipPath,
+        '-TargetVersion', String(targetVer || '')
       ], {
         detached: true,
         stdio: 'ignore',
@@ -308,6 +358,7 @@ class UpdaterService {
       return false;
     }
 
+    this._closeProgressWindow();
     const choice = dialog.showMessageBoxSync(this.getMainWindow() || undefined, {
       type: 'info',
       title: 'Pembaruan SLiMS Desktop Tersedia',
@@ -338,11 +389,14 @@ class UpdaterService {
       await autoUpdater.downloadUpdate();
       this._setProgress('Memasang pembaruan...', 'Menutup layanan lokal dan menjalankan installer...', 100);
       await this.prepareForInstall();
-      this._closeProgressWindow();
       const installDir = this.resolveNsisInstallDirectory();
       if (installDir) {
         autoUpdater.installDirectory = installDir;
       }
+      // Keep a visible TopMost loading overlay on screen throughout the silent NSIS overwrite
+      // so users know the update is still running and do not click the desktop shortcut mid-install.
+      this._spawnNsisOverlay({ installDir, targetVer: latestVer });
+      this._closeProgressWindow();
       // Run silently in-place so NSIS keeps the active install scope, folder, and existing shortcuts.
       autoUpdater.quitAndInstall(true, true);
     } finally {
