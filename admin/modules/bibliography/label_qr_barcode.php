@@ -202,11 +202,11 @@ if ($view === 'settings') {
       .lqrs-sim-body { flex:1; min-height:0; display:flex; align-items:stretch; }
       .lqrs-sim-slot { display:flex; align-items:center; justify-content:center; padding:2px; flex-shrink:0; }
       .lqrs-sim-qr svg { width:100%; height:auto; max-height:2.1cm; display:block; }
-      .lqrs-sim-bc-vert { width:0.95cm; display:flex; align-items:center; justify-content:center; overflow:hidden; }
-      .lqrs-sim-bc-vert .rot { transform:rotate(-90deg); width:2.3cm; display:flex; justify-content:center; }
-      .lqrs-sim-bc-vert svg { width:100%; height:0.7cm; display:block; }
+      .lqrs-sim-bc-vert { width:0.95cm; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0; }
+      .lqrs-sim-bc-vert .rot { transform:rotate(-90deg); transform-origin:center center; width:2.35cm; height:0.75cm; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+      .lqrs-sim-bc-vert svg { width:100%; height:100%; display:block; }
       .lqrs-sim-bc-horiz { padding:2px 4px; text-align:center; background:#fff; }
-      .lqrs-sim-bc-horiz svg { max-width:95%; height:0.68cm; display:block; margin:0 auto; }
+      .lqrs-sim-bc-horiz svg { max-width:95%; width:auto; height:0.68cm; display:block; margin:0 auto; }
       .lqrs-sim-center { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:2px 4px; }
       .lqrs-sim-cn { width:100%; font-weight:800; line-height:1.12; }
       .lqrs-sim-footer { font-size:6pt; text-align:center; border-top:1px solid #cbd5e1; padding:2px 4px; background:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; }
@@ -410,7 +410,7 @@ if ($view === 'settings') {
         <!-- Bagian 4 -->
         <div class="card mb-3">
           <div class="card-header font-weight-bold d-flex flex-wrap align-items-center justify-content-between" style="gap:8px;">
-            <span>Bagian 4 — Warna Klasifikasi Otomatis DDC 000–900</span>
+            <span>Bagian 4 — Warna Klasifikasi Otomatis DDC 000–900 &amp; REF</span>
             <div class="d-flex align-items-center" style="gap:12px;">
               <label class="small font-weight-normal mb-0"><input type="checkbox" name="ddc_color_enabled" class="lqrs-in" <?php echo !empty($cfg['ddc_color_enabled']) ? 'checked' : ''; ?>> Aktifkan Warna Otomatis</label>
               <select name="ddc_color_placement" class="form-control form-control-sm lqrs-in" style="width:auto;">
@@ -426,7 +426,7 @@ if ($view === 'settings') {
               <table class="table table-sm table-bordered mb-0">
                 <thead class="thead-light">
                   <tr>
-                    <th>Kelas DDC</th>
+                    <th>Kelas DDC / Koleksi</th>
                     <th style="width:70px;">Pilih</th>
                     <th style="width:120px;">HEX Latar</th>
                     <th style="width:160px;">RGB Latar</th>
@@ -434,9 +434,11 @@ if ($view === 'settings') {
                   </tr>
                 </thead>
                 <tbody>
-                  <?php foreach ($cfg['ddc_colors'] as $k => $c): ?>
+                  <?php foreach ($cfg['ddc_colors'] as $k => $c):
+                    $badgeLabel = $k === 'other' ? 'Lain' : ($k === 'ref' ? 'REF' : $k);
+                  ?>
                     <tr class="lqrs-ddc-row" data-ddc-key="<?php echo htmlspecialchars($k); ?>">
-                      <td><span class="badge mr-1" style="background:<?php echo htmlspecialchars($c['bg']); ?>; color:<?php echo htmlspecialchars($c['text']); ?>; width:46px;"><?php echo htmlspecialchars($k === 'other' ? 'Lain' : $k); ?></span> <?php echo htmlspecialchars($c['label']); ?></td>
+                      <td><span class="badge mr-1" style="background:<?php echo htmlspecialchars($c['bg']); ?>; color:<?php echo htmlspecialchars($c['text']); ?>; width:46px;"><?php echo htmlspecialchars($badgeLabel); ?></span> <?php echo htmlspecialchars($c['label']); ?></td>
                       <td><input type="color" class="form-control form-control-sm p-0 ddc-bg-picker" style="height:28px;" value="<?php echo htmlspecialchars($c['bg']); ?>"></td>
                       <td><input type="text" class="form-control form-control-sm ddc-bg-hex" maxlength="7" value="<?php echo htmlspecialchars($c['bg']); ?>"></td>
                       <td><input type="text" class="form-control form-control-sm ddc-bg-rgb" placeholder="R, G, B"></td>
@@ -869,7 +871,7 @@ $modeLabels = ['qr' => 'QR Code', 'barcode' => 'Barcode 1D', 'mix' => 'QR + Barc
           $id = (int)$it['item_id'];
           $cls = trim((string)($it['classification'] ?? ''));
           $cn = trim((string)($it['call_number'] ?? ''));
-          $ddcCol = slims_lqrs_get_ddc_color($cls, $cn, $cfg);
+          $ddcCol = slims_lqrs_get_ddc_color($cls, $cn, $cfg, (string)($it['coll_type_name'] ?? ''));
           $inQueue = isset($_SESSION['lqrs_queue'][$id]);
         ?>
           <tr>

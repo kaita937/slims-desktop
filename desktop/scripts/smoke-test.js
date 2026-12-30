@@ -634,8 +634,10 @@ async function run() {
       lqrsSetHtml.includes('Standar A4 2 Kolom') &&
       lqrsSetHtml.includes('Tom &amp; Jerry 121') &&
       lqrsSetHtml.includes('ddc-bg-hex') &&
+      lqrsSetHtml.includes('data-ddc-key="ref"') &&
+      lqrsSetHtml.includes('REF Koleksi Referensi') &&
       !lqrsSetHtml.includes('notAJAX'),
-      'Label QRCode Special settings view must include live cm simulation, presets, DDC color controls, and AJAX back links (no notAJAX)'
+      'Label QRCode Special settings view must include live cm simulation, presets, REF slot, DDC color controls, and AJAX back links (no notAJAX)'
     );
 
     const lqrsToggleRes = await httpRequest(`${lanBase}/admin/modules/bibliography/label_qr_barcode.php?action=quick_toggle`, {
@@ -659,8 +661,41 @@ async function run() {
     const lqrsPrintHtml = fs.readFileSync(lqrsPrintFile, 'utf8');
     const svgMatches = lqrsPrintHtml.match(/<svg[\s>]/gi) || [];
     assert.ok(svgMatches.length >= 2, `Expected at least 2 inline SVG elements (QR + 1D Barcode), got ${svgMatches.length}`);
+    assert.ok(lqrsPrintHtml.includes('viewBox="0 0 '), '1D Barcode SVG must include viewBox so vertical rotation scales without clipping');
     assert.ok(lqrsPrintHtml.includes('Background graphics') && lqrsPrintHtml.includes('Scale = 100%'), 'Print preview must include browser print tips');
-    console.log(`   BARCODE_FIX_AND_LABEL_QR_OK svgCount=${svgMatches.length} pngBytes=${bcPngRes.body.length}`);
+    // Verify REF classification color priority & non-false-positive detection
+    const refCheckOut = execFileSync(db.phpBin, [
+      '-d', `extension_dir=${path.join(paths.phpDir, 'ext')}`,
+      '-d', 'extension=gd',
+      '-d', 'extension=mbstring',
+      '-r', [
+        "define('INDEX_AUTH', 1); define('LIB', $argv[1] . '/lib/'); define('DS', DIRECTORY_SEPARATOR);",
+        "require $argv[1] . '/lib/autoload.php';",
+        "require $argv[1] . '/admin/modules/bibliography/label_qr_barcode.inc.php';",
+        "$cases = [",
+        "  ['030', 'Ref 030 Ens', '', 'ref'],",
+        "  ['030', 'R 030 Ens', '', 'ref'],",
+        "  ['R.423', 'R.423 Kam', '', 'ref'],",
+        "  ['030', 'R030 Ens', '', 'ref'],",
+        "  ['030', '030 Ens', 'Reference', 'ref'],",
+        "  ['200', '200 Rel', 'Book', '200'],",
+        "  ['', 'Ray b', 'Book', 'other'],",
+        "];",
+        "foreach ($cases as [$c, $cn, $ct, $exp]) {",
+        "  $got = slims_lqrs_get_ddc_class_key($c, $cn, $ct);",
+        "  if ($got !== $exp) { fwrite(STDERR, \"Mismatch for ($c|$cn|$ct): expected $exp got $got\"); exit(1); }",
+        "}",
+        "$cfg = slims_lqrs_get_default_config();",
+        "$card = slims_lqrs_render_label_html(['title'=>'Kamus','call_number'=>'Ref 423 Kam','classification'=>'423','item_code'=>'REF001','coll_type_name'=>'Reference','biblio_id'=>1], $cfg, 'http://localhost');",
+        "if (strpos($card, '#0F766E') === false || strpos($card, 'viewBox=\"0 0 ') === false) { fwrite(STDERR, 'REF card missing color or viewBox'); exit(2); }",
+        "$css = slims_lqrs_get_print_css($cfg);",
+        "if (strpos($css, 'flex-shrink: 0;') === false) { fwrite(STDERR, 'Missing flex-shrink: 0 on barcode rotator'); exit(3); }",
+        "echo 'LQRS_REF_AND_BARCODE_VIEWBOX_OK';"
+      ].join(' '),
+      paths.slimsRoot
+    ], { cwd: paths.slimsRoot, windowsHide: true, encoding: 'utf8' }).trim();
+    assert.ok(refCheckOut.includes('LQRS_REF_AND_BARCODE_VIEWBOX_OK'), `REF/viewBox test failed: ${refCheckOut}`);
+    console.log(`   BARCODE_FIX_AND_LABEL_QR_OK svgCount=${svgMatches.length} pngBytes=${bcPngRes.body.length} ${refCheckOut}`);
 
     const opacSearchRes = await httpRequest(`${lanBase}/index.php?keywords=Linux&search=search`);
     assert.strictEqual(opacSearchRes.statusCode, 200, 'OPAC search must return 200');

@@ -89,6 +89,7 @@ function slims_lqrs_get_default_ddc_colors(): array
         '700' => ['label' => '700 Kesenian & Olahraga', 'bg' => '#DB2777', 'text' => '#FFFFFF'],
         '800' => ['label' => '800 Sastra', 'bg' => '#4F46E5', 'text' => '#FFFFFF'],
         '900' => ['label' => '900 Sejarah & Geografi', 'bg' => '#78350F', 'text' => '#FFFFFF'],
+        'ref' => ['label' => 'REF Koleksi Referensi', 'bg' => '#0F766E', 'text' => '#FFFFFF'],
         'other' => ['label' => 'Lainnya / Belum Ada DDC', 'bg' => '#475569', 'text' => '#FFFFFF'],
     ];
 }
@@ -300,18 +301,28 @@ function slims_lqrs_save_config($dbs, array $cfg): bool
     return false;
 }
 
-function slims_lqrs_get_ddc_class_key(string $classification, string $callNumber = ''): string
+function slims_lqrs_get_ddc_class_key(string $classification, string $callNumber = '', string $collType = ''): string
 {
-    $src = trim($classification) !== '' ? trim($classification) : trim($callNumber);
+    $cls = trim($classification);
+    $cn = trim($callNumber);
+    $ct = trim($collType);
+    // Prioritize REF/Reference before numeric DDC so "Ref 030" / "R 030" / Reference items use the REF color
+    $refPattern = '/^(?:REFERENSI|REFERENCE|REF(?=$|[\s.\-\/\d])|R(?=$|[\s.\-\/]|\d{3}\b))/i';
+    if (($cn !== '' && preg_match($refPattern, $cn))
+        || ($cls !== '' && preg_match($refPattern, $cls))
+        || ($ct !== '' && stripos($ct, 'ref') !== false)) {
+        return 'ref';
+    }
+    $src = $cls !== '' ? $cls : $cn;
     if (preg_match('/(\d)\d{2}/', $src, $m)) {
         return $m[1] . '00';
     }
     return 'other';
 }
 
-function slims_lqrs_get_ddc_color(string $classification, string $callNumber, array $cfg): array
+function slims_lqrs_get_ddc_color(string $classification, string $callNumber, array $cfg, string $collType = ''): array
 {
-    $key = slims_lqrs_get_ddc_class_key($classification, $callNumber);
+    $key = slims_lqrs_get_ddc_class_key($classification, $callNumber, $collType);
     $colors = $cfg['ddc_colors'] ?? slims_lqrs_get_default_ddc_colors();
     $entry = $colors[$key] ?? ($colors['other'] ?? ['bg' => '#475569', 'text' => '#FFFFFF', 'label' => 'Lainnya']);
     return [
@@ -383,7 +394,7 @@ function slims_lqrs_render_label_html(array $row, array $cfg, string $opacBaseUr
     }
     $subheader = trim((string)($cfg['subheader_text'] ?? ''));
 
-    $ddcColor = slims_lqrs_get_ddc_color($classification, $callNumber, $cfg);
+    $ddcColor = slims_lqrs_get_ddc_color($classification, $callNumber, $cfg, $collType);
     $useColor = !empty($cfg['ddc_color_enabled']);
     $placement = (string)($cfg['ddc_color_placement'] ?? 'header');
 
@@ -575,11 +586,11 @@ body { margin: 0; padding: {$margin}cm; background: #f1f5f9; font-family: Arial,
 .lqrs-slot { display: flex; align-items: center; justify-content: center; padding: 2px; flex-shrink: 0; }
 .lqrs-qr-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2px; }
 .lqrs-qr-svg svg { width: 100%; height: auto; max-height: 2.1cm; display: block; }
-.lqrs-bc-vertical { width: 0.95cm; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-.lqrs-bc-rotator { transform: rotate(-90deg); transform-origin: center center; display: flex; align-items: center; justify-content: center; width: 2.5cm; }
-.lqrs-bc-rotator svg { width: 100%; height: 0.72cm; display: block; }
+.lqrs-bc-vertical { width: 0.95cm; display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; }
+.lqrs-bc-rotator { transform: rotate(-90deg); transform-origin: center center; display: flex; align-items: center; justify-content: center; width: 2.35cm; height: 0.75cm; flex-shrink: 0; }
+.lqrs-bc-rotator svg { width: 100%; height: 100%; display: block; }
 .lqrs-bc-bottom-strip { padding: 1px 4px 2px; text-align: center; flex-shrink: 0; background: #fff; }
-.lqrs-bc-horizontal svg { max-width: 96%; height: 0.72cm; display: block; margin: 0 auto; }
+.lqrs-bc-horizontal svg { max-width: 96%; width: auto; height: 0.72cm; display: block; margin: 0 auto; }
 .lqrs-center-cell { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2px 4px; overflow: hidden; }
 .lqrs-cn-wrap { width: 100%; font-weight: 800; line-height: 1.12; word-break: break-word; }
 .lqrs-item-code { font-size: 6.5pt; font-weight: 700; color: #334155; margin-top: 2px; letter-spacing: 0.3px; text-align: center; }

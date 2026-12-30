@@ -178,7 +178,16 @@ function slims_generate_barcode_svg(string $rawCode, string $encoding = 'code128
         }
 
         if ($dom instanceof \DOMDocument && $dom->documentElement) {
-            $svg = $dom->saveXML($dom->documentElement);
+            $root = $dom->documentElement;
+            if (!$root->hasAttribute('viewBox')) {
+                $w = (float)$root->getAttribute('width');
+                $h = (float)$root->getAttribute('height');
+                if ($w > 0 && $h > 0) {
+                    $root->setAttribute('viewBox', '0 0 ' . $w . ' ' . $h);
+                    $root->setAttribute('preserveAspectRatio', 'xMidYMid meet');
+                }
+            }
+            $svg = $dom->saveXML($root);
             return is_string($svg) ? $svg : '';
         }
     } catch (\Throwable $e) {
