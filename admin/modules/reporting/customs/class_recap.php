@@ -48,6 +48,7 @@ require SIMBIO . 'simbio_GUI/paging/simbio_paging.inc.php';
 require SIMBIO . 'simbio_GUI/form_maker/simbio_form_element.inc.php';
 require SIMBIO . 'simbio_DB/datagrid/simbio_dbgrid.inc.php';
 require MDLBS . 'reporting/report_dbgrid.inc.php';
+require MDLBS . 'reporting/customs/ref_class_helper.inc.php';
 
 $page_title = 'Recap Report';
 $reportView = false;
@@ -245,6 +246,26 @@ if (!$reportView) {
         $xls_rc++;
         $output .= '</tr>';
         /* 2X NUMBER CLASSES END */
+
+        /* REF (REFERENCE) CLASSES */
+        $ref_re = slims_report_ref_regex();
+        $ref_biblio_sql = slims_report_ref_sql('biblio.classification', 'biblio.call_number', '')
+            . " OR EXISTS (SELECT 1 FROM item AS ri LEFT JOIN mst_coll_type AS rct ON rct.coll_type_id = ri.coll_type_id WHERE ri.biblio_id = biblio.biblio_id AND (LOWER(TRIM(COALESCE(ri.call_number, ''))) REGEXP '{$ref_re}' OR LOWER(COALESCE(rct.coll_type_name, '')) LIKE '%ref%'))";
+        $ref_item_sql = slims_report_ref_sql('b.classification', "IF(TRIM(COALESCE(i.call_number, '')) <> '', i.call_number, b.call_number)", 'ct.coll_type_name');
+
+        $output .= '<tr class="table-warning"><th>REF classes</th>';
+        $bytitle_q = $dbs->query("SELECT COUNT(biblio_id) FROM biblio WHERE ({$ref_biblio_sql})");
+        $bytitle_d = $bytitle_q ? $bytitle_q->fetch_row() : array(0);
+        $output .= '<th>' . $bytitle_d[0] . '</th>';
+
+        $byitem_q = $dbs->query("SELECT COUNT(item_id) FROM item AS i INNER JOIN biblio AS b ON i.biblio_id=b.biblio_id LEFT JOIN mst_coll_type AS ct ON ct.coll_type_id=i.coll_type_id WHERE {$ref_item_sql}");
+        $byitem_d = $byitem_q ? $byitem_q->fetch_row() : array(0);
+        $output .= '<th>' . $byitem_d[0] . '</th>';
+
+        $xlsrows[$xls_rc] = array('REF', $bytitle_d[0], $byitem_d[0]);
+        $xls_rc++;
+        $output .= '</tr>';
+        /* REF (REFERENCE) CLASSES END */
 
 
         /* NON-DECIMAL NUMBER CLASSES */

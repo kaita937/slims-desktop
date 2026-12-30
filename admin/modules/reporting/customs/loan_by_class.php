@@ -44,6 +44,7 @@ if (!$can_read) {
 }
 
 require SIMBIO . 'simbio_GUI/form_maker/simbio_form_element.inc.php';
+require MDLBS . 'reporting/customs/ref_class_helper.inc.php';
 
 $membershipTypes = membershipApi::getMembershipType($dbs);
 $page_title = 'Loan Report by Class Report';
@@ -82,6 +83,7 @@ if (!$reportView) {
                             $class_options[] = array('7', __('7 Classes'));
                             $class_options[] = array('8', __('8 Classes'));
                             $class_options[] = array('9', __('9 Classes'));
+                            $class_options[] = array('REF', __('REF Classes (Reference)'));
                             $class_options[] = array('NONDECIMAL', __('NON Decimal Classes'));
                             echo simbio_form_element::selectList('class', $class_options, '', 'class="form-control col-2"');
                             ?>
@@ -201,67 +203,58 @@ if (!$reportView) {
         SUM(IF(loan_date LIKE '" . $selected_year . "-11%',1,0)),
         SUM(IF(loan_date LIKE '" . $selected_year . "-12%',1,0))";
 
-    if ($class_num == __('All')) {
-        //main class
-        for ($main_class = 0; $main_class < 10; $main_class++) {
-            $query = "SELECT $coll_query FROM loan_history WHERE TRIM(classification) LIKE '" . $main_class . "%' " . $criteria;
-            $q_main = $dbs->query($query);
-            $q_d = $q_main->fetch_row();
-            $output .= '<tr><td>' . $main_class . '00</td>';
-            $data[$main_class . '00'] = $q_d;
-            $xlsrows[$xls_rc][$xls_cc] = $main_class . '00';
-            $xls_cc++;
-            for ($i = 0; $i < 12; $i++) {
-                $output .= '<td>' . (($q_d[$i] ?? '0') > 0 ? '<strong>' . $q_d[$i] . '</strong>' : '0') . '</td>';
-                $xlsrows[$xls_rc][$xls_cc] = $q_d[$i] ?? '0';
-                $xls_cc++;
-            }
-            $xls_rc++;
-            $xls_cc = 0;
-        }
-    } elseif ($class_num == 'NONDECIMAL') {
-        //main class
-        $query = "SELECT $coll_query FROM loan_history WHERE classification REGEXP '^[^0-9]' " . $criteria;
+    $ref_cond = slims_report_ref_sql('classification', 'call_number', 'collection_type_name');
+    $append_row = function (string $label, string $where_sql, bool $bold_label = false) use ($dbs, $coll_query, $criteria, &$output, &$data, &$xlsrows, &$xls_rc) {
+        $query = "SELECT $coll_query FROM loan_history WHERE $where_sql " . $criteria;
         $q_main = $dbs->query($query);
-        $q_d = $q_main->fetch_row();
-        $output .= '<tr><td>' . $class_num . '</td>';
-        $xlsrows[$xls_rc][$xls_cc] = $class_num;
-        $xls_cc++;
-        $data[$class_num] = $q_d;
-        for ($i = 0; $i < 12; $i++) {
-            $output .= '<td>' . (($q_d[$i] ?? '0') > 0 ? '<strong>' . $q_d[$i] . '</strong>' : '0') . '</td>';
-            $xlsrows[$xls_rc][$xls_cc] = $q_d[$i] ?? '0';
-            $xls_cc++;
-        }
-        $xls_rc++;
+        $q_d = $q_main ? $q_main->fetch_row() : array_fill(0, 12, 0);
+        $lbl_html = $bold_label ? '<strong>' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</strong>' : htmlspecialchars($label, ENT_QUOTES, 'UTF-8');
+        $output .= '<tr><td>' . $lbl_html . '</td>';
+        $data[$label] = $q_d;
         $xls_cc = 0;
-    } else {
-        //main classes
-        $query = "SELECT $coll_query FROM loan_history WHERE TRIM(classification) LIKE '" . $class_num . "%' " . $criteria;
-        $q_main = $dbs->query($query);
-        $q_d = $q_main->fetch_row();
-        $output .= '<tr><td><strong>' . $class_num . '00</strong></td>';
+        $xlsrows[$xls_rc][$xls_cc] = $label;
+        $xls_cc++;
         for ($i = 0; $i < 12; $i++) {
-            $output .= '<td>' . (($q_d[$i] ?? '0') > 0 ? '<strong>' . $q_d[$i] . '</strong>' : '0') . '</td>';
+            $val = $q_d[$i] ?? '0';
+            $output .= '<td>' . ($val > 0 ? '<strong>' . $val . '</strong>' : '0') . '</td>';
+            $xlsrows[$xls_rc][$xls_cc] = $val;
+            $xls_cc++;
         }
+        $output .= '</tr>';
+        $xls_rc++;
+    };
+
+    if ($class_num == __('All')) {
+        //main class (000 - 900) + REF always included by default
+        for ($main_class = 0; $main_class < 10; $main_class++) {
+            $append_row($main_class . '00', "TRIM(classification) LIKE '" . $main_class . "%'");
+        }
+        $append_row('REF', $ref_cond, true);
+    } elseif ($class_num == 'REF') {
+        $append_row('REF', $ref_cond, true);
+        for ($sub = 0; $sub < 10; $sub++) {
+            $append_row('REF ' . $sub . '00', $ref_cond . ' AND ' . slims_report_class_in_prefix_sql((string)$sub));
+        }
+        $append_row(
+            'REF (Non-DDC)',
+            $ref_cond . " AND NOT (LOWER(TRIM(COALESCE(classification, ''))) REGEXP '^[0-9]' OR LOWER(TRIM(COALESCE(classification, ''))) REGEXP '^(referensi|reference|ref|r)[[:space:]./-]*[0-9]' OR LOWER(TRIM(COALESCE(call_number, ''))) REGEXP '^(referensi|reference|ref|r)[[:space:]./-]*[0-9]')"
+        );
+    } elseif ($class_num == 'NONDECIMAL') {
+        // Non-decimal classes + explicit REF row (also covers REF items stored with numeric DDC)
+        $append_row($class_num, "classification REGEXP '^[^0-9]'");
+        $append_row('REF', $ref_cond, true);
+    } else {
+        // Specific DDC class range (0..9 or 2X) + explicit REF row for this range
+        $range_label = ($class_num === '2X') ? '2X' : ($class_num . '00');
+        $append_row($range_label, "TRIM(classification) LIKE '" . $class_num . "%'", true);
 
         // 2nd subclasses
-        for ($class_num2 = 0; $class_num2 < 10; $class_num2++) {
-            $query = "SELECT $coll_query FROM loan_history WHERE TRIM(classification) LIKE '" . $class_num . $class_num2 . "%' " . $criteria;
-            $q_main = $dbs->query($query);
-            $q_d = $q_main->fetch_row();
-            $output .= '<tr><td>' . $class_num . $class_num2 . '0</td>';
-            $data[$class_num . $class_num2 . '0'] = $q_d;
-            $xlsrows[$xls_rc][$xls_cc] = $class_num . $class_num2 . '0';
-            $xls_cc++;
-            for ($i = 0; $i < 12; $i++) {
-                $output .= '<td>' . (($q_d[$i] ?? '0') > 0 ? '<strong>' . $q_d[$i] . '</strong>' : '0') . '</td>';
-                $xlsrows[$xls_rc][$xls_cc] = $q_d[$i] ?? '0';
-                $xls_cc++;
+        if ($class_num !== '2X') {
+            for ($class_num2 = 0; $class_num2 < 10; $class_num2++) {
+                $append_row($class_num . $class_num2 . '0', "TRIM(classification) LIKE '" . $class_num . $class_num2 . "%'");
             }
-            $xls_rc++;
-            $xls_cc = 0;
         }
+        $append_row('REF ' . $range_label, $ref_cond . ' AND ' . slims_report_class_in_prefix_sql($class_num), true);
     }
     $output .= '</table>';
 

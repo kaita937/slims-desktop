@@ -60,6 +60,7 @@ $filter = isset($_GET['filter'])?$dbs->real_escape_string(simbio_security::xssFr
           for ($c = 0; $c < 10; $c++) {
               $class_options[] = array($c, $c.'00');
           } 
+          $class_options[] = array('REF', 'REF');
           $class_options[] = array('other', __('Others'));   
           echo simbio_form_element::selectList('classification', $class_options,$_GET['classification']??'','class="form-control col-4"');
           ?>
@@ -168,8 +169,16 @@ if (isset($_GET['keywords']) AND $_GET['keywords']) {
    $criteria .= " AND (b.title LIKE '%$keywords%' OR i.item_code LIKE '%$keywords%') ";
 }
 if (isset($_GET['classification']) AND $_GET['classification'] !== '') {
+   require_once MDLBS . 'reporting/customs/ref_class_helper.inc.php';
+   $ref_pop_sql = slims_report_ref_sql('b.classification', "IF(TRIM(COALESCE(i.call_number, '')) <> '', i.call_number, b.call_number)", 'mct.coll_type_name');
    $classification = $dbs->real_escape_string($_GET['classification']);
-   $criteria .= ($classification!='other')?" AND b.classification LIKE '$classification%'":" AND (trim(b.classification) REGEXP '^[^0-9]' OR trim(b.classification)='' OR trim(b.classification) IS NULL)";
+   if ($classification === 'REF') {
+       $criteria .= " AND $ref_pop_sql";
+   } elseif ($classification === 'other') {
+       $criteria .= " AND ((trim(b.classification) REGEXP '^[^0-9]' OR trim(b.classification)='' OR trim(b.classification) IS NULL) AND NOT $ref_pop_sql)";
+   } else {
+       $criteria .= " AND b.classification LIKE '$classification%'";
+   }
 }
 
 if (isset($_GET['coll_type']) AND $_GET['coll_type']) {

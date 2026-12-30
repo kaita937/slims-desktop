@@ -20,6 +20,7 @@ do_checkIP('smc-reporting');
 require SB . 'admin/default/session.inc.php';
 require SB . 'admin/default/session_check.inc.php';
 require SIMBIO . 'simbio_GUI/form_maker/simbio_form_element.inc.php';
+require MDLBS . 'reporting/customs/ref_class_helper.inc.php';
 // privileges checking
 $can_read = utility::havePrivilege('reporting', 'r');
 $can_write = utility::havePrivilege('reporting', 'w');
@@ -49,11 +50,13 @@ if (!$reportView) {
 } else {
     ob_start();
 
-    // class array
+    // class array (000 - 900 + REF + Others)
     for ($i = 0; $i < 10; $i++) {
         $class[$i . '00'] = $i;
     }
+    $class['REF'] = 'REF';
     $class[__('Others')] = __('Others');
+    $ref_proc_sql = slims_report_ref_sql('b.classification', "IF(TRIM(COALESCE(i.call_number, '')) <> '', i.call_number, b.call_number)", 'ct.coll_type_name');
 
     // table start
     $first_header = '';
@@ -127,10 +130,16 @@ if (!$reportView) {
             foreach ($class as $class_name => $class_value) {
 
                 //filter by classification
-                $classes = preg_match('/^([^0-9]+)$/', $class_value) ? " (trim(b.classification) REGEXP '^[^0-9]' OR trim(b.classification)='' OR trim(b.classification) IS NULL) " : " trim(b.classification) LIKE '" . $class_value . "%' ";
+                if ($class_value === 'REF') {
+                    $classes = " $ref_proc_sql ";
+                } elseif (preg_match('/^([^0-9]+)$/', $class_value)) {
+                    $classes = " ((trim(b.classification) REGEXP '^[^0-9]' OR trim(b.classification)='' OR trim(b.classification) IS NULL) AND NOT $ref_proc_sql) ";
+                } else {
+                    $classes = " trim(b.classification) LIKE '" . $class_value . "%' ";
+                }
 
                 $_q = $dbs->query("SELECT i.item_code,i.biblio_id 
-                    FROM item i LEFT JOIN biblio b ON b.biblio_id=i.biblio_id 
+                    FROM item i LEFT JOIN biblio b ON b.biblio_id=i.biblio_id LEFT JOIN mst_coll_type ct ON ct.coll_type_id=i.coll_type_id 
                     WHERE  b.title IS NOT NULL 
                     AND (
                         (i.received_date IS NOT NULL 
@@ -172,10 +181,33 @@ if (!$reportView) {
                 $count_item   = (isset($data['item'][$class_name]) && is_array($data['item'][$class_name])) ? count($data['item'][$class_name]) : 0;
                 $output .= '<td class="text-right text-center">' . $count_title . '</td>';
                 $output .= '<td  class="text-right text-center"><strong>' . $count_item . '</strong></td>';
-                $total_y_title += $count_title;
-                $total_y_item += $count_item;
                 unset($data);
             }
+            // Compute distinct totals so REF items that also carry a numeric DDC are never double-counted in ALL
+            $year_all_cond = ($year == __('ALL') ? '' : ' AND YEAR(
+                CASE 
+                    WHEN i.received_date IS NOT NULL 
+                        AND i.received_date NOT IN (\'\', \'0000-00-00\',\'0000-00-00 00:00:00\') 
+                        AND i.received_date RLIKE \'^[0-9]{4}-[0-9]{2}-[0-9]{2}\' 
+                    THEN i.received_date
+                    WHEN i.input_date IS NOT NULL 
+                        AND i.input_date NOT IN (\'\', \'0000-00-00\',\'0000-00-00 00:00:00\') 
+                        AND i.input_date RLIKE \'^[0-9]{4}-[0-9]{2}-[0-9]{2}\' 
+                    THEN i.input_date
+                    ELSE NULL
+                END
+            ) = ' . $year);
+            $tot_q = $dbs->query("SELECT COUNT(DISTINCT i.biblio_id), COUNT(DISTINCT i.item_code)
+                FROM item i LEFT JOIN biblio b ON b.biblio_id=i.biblio_id
+                WHERE b.title IS NOT NULL
+                AND (
+                    (i.received_date IS NOT NULL AND i.received_date NOT IN ('', '0000-00-00','0000-00-00 00:00:00') AND i.received_date RLIKE '^[0-9]{4}-[0-9]{2}-[0-9]{2}')
+                    OR
+                    (i.input_date IS NOT NULL AND i.input_date NOT IN ('', '0000-00-00','0000-00-00 00:00:00') AND i.input_date RLIKE '^[0-9]{4}-[0-9]{2}-[0-9]{2}')
+                )" . $year_all_cond);
+            $tot_d = $tot_q ? $tot_q->fetch_row() : array(0, 0);
+            $total_y_title = (int)$tot_d[0];
+            $total_y_item = (int)$tot_d[1];
             $output .= '<td  class="text-right text-center">' . $total_y_title . '</td><td class="text-right text-center"><strong>' . $total_y_item . '</strong></td>';
             $output .= '<td><div class="btn-group">';
             $output .= '<a class="btn-sm btn btn-info notAJAX openPopUp" href="' . MWB . 'reporting/customs/pop_procurement_list.php?filter=' . $year_num . '" width="900" height="630" title="' . __('Procurement List') . '"><i class="fa fa-list" aria-hidden="true"></i></a>';

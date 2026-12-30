@@ -695,7 +695,39 @@ async function run() {
       paths.slimsRoot
     ], { cwd: paths.slimsRoot, windowsHide: true, encoding: 'utf8' }).trim();
     assert.ok(refCheckOut.includes('LQRS_REF_AND_BARCODE_VIEWBOX_OK'), `REF/viewBox test failed: ${refCheckOut}`);
-    console.log(`   BARCODE_FIX_AND_LABEL_QR_OK svgCount=${svgMatches.length} pngBytes=${bcPngRes.body.length} ${refCheckOut}`);
+
+    // Verify Reporting modules include REF by default and across every classification range
+    db.execSql("INSERT INTO loan_history (loan_id, item_code, biblio_id, title, call_number, classification, collection_type_name, member_id, member_name, member_type_name, loan_date, due_date, is_lent, is_return, input_date, last_update) VALUES (999901, 'REF-SMK-1', 1, 'Ensiklopedia Uji REF', 'Ref 030 Ens', '030', 'Reference', 'M0001', 'Budi Santoso', 'Standard', '2026-12-15', '2026-12-22', 1, 0, NOW(), NOW());", 'slims');
+    try {
+      const lbcFormRes = await httpRequest(`${lanBase}/admin/modules/reporting/customs/loan_by_class.php`, {}, null, lanJar);
+      assert.strictEqual(lbcFormRes.statusCode, 200);
+      assert.ok(lbcFormRes.body.toString('utf8').includes('value="REF"'), 'loan_by_class dropdown must include REF option');
+
+      for (const clsParam of ['', '&class=REF', '&class=0', '&class=2X', '&class=NONDECIMAL']) {
+        const lbcRes = await httpRequest(`${lanBase}/admin/modules/reporting/customs/loan_by_class.php?reportView=true${clsParam}`, {}, null, lanJar);
+        assert.strictEqual(lbcRes.statusCode, 200, `loan_by_class reportView (${clsParam || 'All'}) must return 200`);
+        const lbcHtml = lbcRes.body.toString('utf8');
+        assert.ok(lbcHtml.includes('REF'), `loan_by_class (${clsParam || 'All'}) must include REF row`);
+        if (clsParam === '' || clsParam === '&class=REF' || clsParam === '&class=0' || clsParam === '&class=NONDECIMAL') {
+          assert.ok(lbcHtml.includes('<strong>1</strong>'), `loan_by_class (${clsParam || 'All'}) must count the REF loan row`);
+        }
+      }
+
+      const recapRes = await httpRequest(`${lanBase}/admin/modules/reporting/customs/class_recap.php?reportView=true`, {}, null, lanJar);
+      assert.strictEqual(recapRes.statusCode, 200);
+      assert.ok(recapRes.body.toString('utf8').includes('REF classes'), 'class_recap must include REF classes row');
+
+      const procRes = await httpRequest(`${lanBase}/admin/modules/reporting/customs/procurement_report.php?reportView=true`, {}, null, lanJar);
+      assert.strictEqual(procRes.statusCode, 200);
+      assert.ok(procRes.body.toString('utf8').includes('>REF<'), 'procurement_report must include REF column');
+
+      const popProcRes = await httpRequest(`${lanBase}/admin/modules/reporting/customs/pop_procurement_list.php?filter=2026&classification=REF`, {}, null, lanJar);
+      assert.strictEqual(popProcRes.statusCode, 200);
+      assert.ok(popProcRes.body.toString('utf8').includes('value="REF"'), 'pop_procurement_list must include REF filter option');
+    } finally {
+      db.execSql('DELETE FROM loan_history WHERE loan_id = 999901;', 'slims');
+    }
+    console.log(`   BARCODE_FIX_AND_LABEL_QR_OK svgCount=${svgMatches.length} pngBytes=${bcPngRes.body.length} ${refCheckOut} REPORTING_REF_OK`);
 
     const opacSearchRes = await httpRequest(`${lanBase}/index.php?keywords=Linux&search=search`);
     assert.strictEqual(opacSearchRes.statusCode, 200, 'OPAC search must return 200');
