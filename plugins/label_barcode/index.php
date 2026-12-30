@@ -38,7 +38,11 @@ require_once LIB . 'Zend/Barcode.php';
 
 function generateBarcode($code)
 {
-    $file_name = __DIR__ . '/../../images/barcodes/' . $code . '.png';
+    $barcode_dir = IMGBS . 'barcodes' . DS;
+    if (!is_dir($barcode_dir)) {
+        @mkdir($barcode_dir, 0777, true);
+    }
+    $file_name = $barcode_dir . $code . '.png';
     $renderer = Zend_Barcode:: factory(
         'code128', 'image', [
             'text' => urldecode($code),

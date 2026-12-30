@@ -136,7 +136,11 @@ if ($sysconf['zend_barcode_engine'] === true) {
   $output = isset($get->output) ? trim($get->output) : 'image';
   $ext = $output == 'image' ? $mode : 'pdf';
   
-  $file_name = '../../images/barcodes/' . $code . '.' . $ext;
+  $barcode_dir = IMGBS . 'barcodes' . DS;
+  if (!is_dir($barcode_dir)) {
+    @mkdir($barcode_dir, 0777, true);
+  }
+  $file_name = $barcode_dir . $code . '.' . $ext;
   
   $options = array('text' => urldecode($code));
   //$options['barHeight'] = 50;
