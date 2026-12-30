@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "versions": {
+    "9.8.5": {
+      "baseVersion": "9.8.5",
+      "revision": 2,
+      "commit": "b2d69559f2ddd904fe815dcbf37a166202441855",
+      "message": "fix(sampledata): tambah akun member OPAC (M0001-M0006), data dummy lengkap, & generator aset via hotfix",
+      "file": "packages/hotfix-9.8.5-r2.zip",
+      "sha256": "d8514f1994b7233e6c07f0413eaed43bf6aeda8fa42bd7baee16a743d7761a76",
+      "sizeBytes": 26337,
+      "changedCount": 4,
+      "deleteFiles": [],
+      "migrations": [],
+      "publishedAt": "2026-12-28T07:23:18.282Z"
+    },
+    "9.8.6": {
+      "baseVersion": "9.8.6",
+      "revision": 9,
+      "commit": "ed6a5a2c8a71bfd5da80e849c715c135336ae84d",
+      "message": "feat(membership): tambah fitur Import Excel Siswa fleksibel (default password NIS) via hotfix",
+      "file": "packages/hotfix-9.8.6-r9.zip",
+      "sha256": "5d0e25ffd95be379fb74c9395eb21a3e580d4a235ec81d56ba0e670ec989eeab",
+      "sizeBytes": 202468,
+      "changedCount": 27,
+      "deleteFiles": [],
+      "migrations": [],
+      "publishedAt": "2026-12-30T03:59:35.611Z"
+    }
+  },
+  "latestBaseVersion": "9.8.6",
+  "updatedAt": "2026-12-30T03:59:35.632Z"
+}
