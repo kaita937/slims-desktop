@@ -128,46 +128,32 @@ $mode = isset($get->mode) ? trim($get->mode) : 'png';
 
 // output the barcode
 if ($sysconf['zend_barcode_engine'] === true) {
-  // include Zend_Barcode library
-  ini_set('include_path', LIB);
-  require_once LIB . 'Zend/Barcode.php';
-  
+  require_once __DIR__ . '/barcode_helper.inc.php';
   $act = isset($get->act) ? trim($get->act) : 'save';
   $output = isset($get->output) ? trim($get->output) : 'image';
   $ext = $output == 'image' ? $mode : 'pdf';
-  
-  $barcode_dir = IMGBS . 'barcodes' . DS;
-  if (!is_dir($barcode_dir)) {
-    @mkdir($barcode_dir, 0777, true);
-  }
-  $file_name = $barcode_dir . $code . '.' . $ext;
-  
-  $options = array('text' => urldecode($code));
-  //$options['barHeight'] = 50;
-  //$options['barThickWidth'] = 3;
-  //$options['barThinWidth'] = 1;
-  $options['factor'] = $scale;
-  //$options['foreColor'] = "#000000";
-  //$options['backgroundColor'] = "#FFFFFF";
-  //$options['reverseColor'] = FALSE;
-  // $options['orientation'] = 0;
-  $options['font'] = realpath('./DejaVuSans.ttf');
-  $options['fontSize'] = 8;
-  // $options['withBorder'] = TRUE;
-  // $options['withQuietZones'] = TRUE;
-  //$options['drawText'] = TRUE;
-  //$options['stretchText'] = FALSE;
-  //$options['withChecksum'] = FALSE;
-  //$options['withChecksumInText'] = FALSE;
-  
-  // output the barcode
-  $renderer = Zend_Barcode:: factory(
-      $encoding, $output, $options, array()
-  );
-  if ($act == 'save') {
-    call_user_func('image'.$mode, $renderer->draw(), $file_name);
+
+  if ($act == 'save' && $output == 'image') {
+    slims_generate_barcode_png(urldecode($code), $encoding, (int)$scale, true, $mode);
   } else {
-    $renderer->render();
+    slims_ensure_zend_include_path();
+    $options = array('text' => urldecode($code));
+    $options['factor'] = $scale;
+    $fontPath = realpath(__DIR__ . '/DejaVuSans.ttf');
+    if ($fontPath !== false) {
+      $options['font'] = $fontPath;
+    }
+    $options['fontSize'] = 8;
+
+    $renderer = Zend_Barcode::factory(
+        slims_normalize_barcode_encoding($encoding), $output, $options, array()
+    );
+    if ($act == 'save') {
+      $file_name = slims_get_barcode_dir() . slims_sanitize_barcode_code($code) . '.' . $ext;
+      call_user_func('image'.$mode, $renderer->draw(), $file_name);
+    } else {
+      $renderer->render();
+    }
   }
 }
 exit;

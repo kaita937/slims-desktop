@@ -34,6 +34,7 @@ do_checkIP('smc-system');
 require SB.'admin/default/session.inc.php';
 require SB.'admin/default/session_check.inc.php';
 require SIMBIO.'simbio_GUI/table/simbio_table.inc.php';
+require_once LIB.'phpbarcode/barcode_helper.inc.php';
 
 // privileges checking
 $can_read = utility::havePrivilege('system', 'r');
@@ -78,9 +79,10 @@ if (isset($_SESSION['barcodes'])) {
     foreach ($chunked_barcode_arrays as $barcode_rows) {
       $html_str .= '<div style="clear: both;">';
       foreach ($barcode_rows as $barcode) {
+        $bcSafe = slims_sanitize_barcode_code((string)$barcode);
+        slims_generate_barcode_png($bcSafe, (string)($sysconf['barcode_encoding'] ?? 'code128'), 2, false);
         $html_str .= '<div class="labelStyle">';
-        //~ $html_str .= '<img src="'.SWB.'images/barcodes/'.str_replace(array(' '), '_', $barcode).'.png" style="width: 90%" border="0" />';
-        $html_str .= '<img src="'.SWB.'images/barcodes/'.urlencode(urlencode($barcode)).'.png" style="width: 90%" border="0" />';
+        $html_str .= '<img src="'.SWB.'images/barcodes/'.urlencode(urlencode($bcSafe)).'.png?'.date('YmdHis').'" style="width: 90%" border="0" />';
         $html_str .= '</div>';
       }
 
@@ -107,19 +109,17 @@ if (isset($_SESSION['barcodes'])) {
 // barcodes generator proccess
 if (isset($_POST['saveData']) AND $can_write) {
   if (count($_POST['barcode']) > 0) {
-    $size = intval($_POST['size']);
-    // create AJAX request
-    echo '<script type="text/javascript" src="'.JWB.'jquery.js"></script>';
-    echo '<script type="text/javascript">';
+    $size = max(1, min(6, intval($_POST['size'])));
     foreach ($_POST['barcode'] as $barcode_text) {
       if (!empty($barcode_text)) {
         $barcode_text = trim($barcode_text);
-        echo '$.ajax({url: \''.SWB.'lib/phpbarcode/barcode.php?code='.$barcode_text.'&encoding='.$sysconf['barcode_encoding'].'&scale='.$size.'&mode=png\', type: \'GET\', error: function() { alert(\''.__('Error creating barcode!').'\'); } });'."\n";
+        slims_generate_barcode_png($barcode_text, (string)($sysconf['barcode_encoding'] ?? 'code128'), $size, true);
         // add to sessions
         $_SESSION['barcodes'][] = $barcode_text;
       }
     }
 
+    echo '<script type="text/javascript">';
     echo 'alert(\''.__('Barcode generation finished').'\')'."\n";
     echo 'location.href = \''.$_SERVER['PHP_SELF'].'\''."\n";
     echo '</script>';

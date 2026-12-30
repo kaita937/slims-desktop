@@ -32,26 +32,13 @@ if (!$can_read) {
 
 $max_print = 50;
 
-// for generate barcode && force use zend barcode
-ini_set('include_path', LIB);
-require_once LIB . 'Zend/Barcode.php';
+// for generate barcode synchronously via shared helper
+require_once LIB . 'phpbarcode/barcode_helper.inc.php';
 
 function generateBarcode($code)
 {
-    $barcode_dir = IMGBS . 'barcodes' . DS;
-    if (!is_dir($barcode_dir)) {
-        @mkdir($barcode_dir, 0777, true);
-    }
-    $file_name = $barcode_dir . $code . '.png';
-    $renderer = Zend_Barcode:: factory(
-        'code128', 'image', [
-            'text' => urldecode($code),
-            'factor' => 2,
-            'font' => realpath(LIB . 'phpbarcode/DejaVuSans.ttf'),
-            'fontSize' => 8,
-        ]
-    );
-    call_user_func('imagepng', $renderer->draw(), $file_name);
+    global $sysconf;
+    slims_generate_barcode_png((string)$code, (string)($sysconf['barcode_encoding'] ?? 'code128'), 2, false);
 }
 
 /* RECORD OPERATION */

@@ -41,6 +41,7 @@ require SIMBIO . 'simbio_GUI/form_maker/simbio_form_table_AJAX.inc.php';
 require SIMBIO . 'simbio_GUI/paging/simbio_paging.inc.php';
 require SIMBIO . 'simbio_DB/datagrid/simbio_dbgrid.inc.php';
 require SIMBIO . 'simbio_DB/simbio_dbop.inc.php';
+require_once LIB . 'phpbarcode/barcode_helper.inc.php';
 
 // privileges checking
 $can_read = utility::havePrivilege('bibliography', 'r');
@@ -74,10 +75,8 @@ if (isset($_POST['itemID']) and !empty($_POST['itemID']) and isset($_POST['itemA
   }
   // barcode size
   $size = 2;
-  // create AJAX request
-  echo '<script type="text/javascript" src="' . JWB . 'jquery.js"></script>';
+  // loop array and generate barcode PNGs synchronously on the server (no fragile iframe AJAX)
   echo '<script type="text/javascript">';
-  // loop array
   foreach ($_POST['itemID'] as $itemID) {
     if ($print_count == $max_print) {
       $limit_reach = true;
@@ -87,22 +86,15 @@ if (isset($_POST['itemID']) and !empty($_POST['itemID']) and isset($_POST['itemA
       continue;
     }
     if (!empty($itemID)) {
-      $barcode_text = trim($itemID);
-      /* replace space */
-      $barcode_text = str_replace(array(' ', '/', '\/'), '_', $barcode_text);
-      /* replace invalid characters */
-      $barcode_text = str_replace(array(':', ',', '*', '@'), '', $barcode_text);
-      // send ajax request
-      echo 'jQuery.ajax({ url: \'' . SWB . 'lib/phpbarcode/barcode.php?code=' . $itemID . '&encoding=' . $sysconf['barcode_encoding'] . '&scale=' . $size . '&mode=png&act=save\', type: \'GET\', error: function() { alert(\'Error creating barcode!\'); } });' . "\n";
+      $barcode_text = slims_sanitize_barcode_code((string)$itemID);
+      slims_generate_barcode_png($barcode_text, (string)($sysconf['barcode_encoding'] ?? 'code128'), $size, true);
       // add to sessions
       $_SESSION['barcodes'][$itemID] = $itemID;
       $print_count++;
     }
   }
-  echo 'top.$(\'#queueCount\').html(\'' . $print_count . '\')';
+  echo 'top.$(\'#queueCount\').html(\'' . $print_count . '\');';
   echo '</script>';
-  // update print queue count object
-  sleep(2);
   if (isset($limit_reach)) {
     $msg = str_replace('{max_print}', $max_print, __('Selected items NOT ADDED to print queue. Only {max_print} can be printed at once'));
     utility::jsToastr('Item Barcode', $msg, 'warning');
@@ -197,8 +189,10 @@ if (isset($_GET['action']) and $_GET['action'] == 'print') {
         }
       }
       $html_str .= '</div>';
-      //~ $html_str .= '<img src="'.SWB.IMG.'/barcodes/'.str_replace(array(' '), '_', $barcode[1]).'.png" style="width: '.$sysconf['print']['barcode']['barcode_scale'].'%;" border="0" />';
-      $html_str .= '<img src="' . SWB . IMG . '/barcodes/' . urlencode(urlencode($barcode[1])) . '.png?' . date('YmdHis') . '" style="width: ' . $sysconf['print']['barcode']['barcode_scale'] . '%;" border="0" />';
+      // Ensure barcode PNG exists on disk right before writing print HTML
+      $barcodeFileCode = slims_sanitize_barcode_code((string)$barcode[1]);
+      slims_generate_barcode_png($barcodeFileCode, (string)($sysconf['barcode_encoding'] ?? 'code128'), 2, false);
+      $html_str .= '<img src="' . SWB . IMG . '/barcodes/' . urlencode(urlencode($barcodeFileCode)) . '.png?' . date('YmdHis') . '" style="width: ' . $sysconf['print']['barcode']['barcode_scale'] . '%;" border="0" />';
       $html_str .= '</div>';
       $html_str .= '</td>';
     }

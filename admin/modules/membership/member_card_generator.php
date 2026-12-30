@@ -36,6 +36,7 @@ require SIMBIO.'simbio_GUI/table/simbio_table.inc.php';
 require SIMBIO.'simbio_GUI/form_maker/simbio_form_table_AJAX.inc.php';
 require SIMBIO.'simbio_GUI/paging/simbio_paging.inc.php';
 require SIMBIO.'simbio_DB/datagrid/simbio_dbgrid.inc.php';
+require_once LIB.'phpbarcode/barcode_helper.inc.php';
 require SIMBIO.'simbio_DB/simbio_dbop.inc.php';
 
 // privileges checking
@@ -73,10 +74,7 @@ if (isset($_POST['itemID']) AND !empty($_POST['itemID']) AND isset($_POST['itemA
     }
     // card size
     $size = 2;
-    // create AJAX request
-    echo '<script type="text/javascript" src="'.JWB.'jquery.js"></script>';
-    echo '<script type="text/javascript">';
-    // loop array
+    // generate member card barcode PNGs synchronously on server
     foreach ($_POST['itemID'] as $itemID) {
         if ($print_count == $max_print) {
             $limit_reach = true;
@@ -87,13 +85,12 @@ if (isset($_POST['itemID']) AND !empty($_POST['itemID']) AND isset($_POST['itemA
         }
         if (!empty($itemID)) {
             $card_text = trim($itemID);
-            echo '$.ajax({url: \''.SWB.'lib/phpbarcode/barcode.php?code='.$card_text.'&encoding='.$sysconf['barcode_encoding'].'&scale='.$size.'&mode=png\', type: \'GET\', error: function() { alert(\'Error creating member card!\'); } });'."\n";
+            slims_generate_barcode_png($card_text, (string)($sysconf['barcode_encoding'] ?? 'code128'), $size, true);
             // add to sessions
             $_SESSION['card'][$itemID] = $itemID;
             $print_count++;
         }
     }
-    echo '</script>';
     if (isset($limit_reach)) {
         $msg = str_replace('{max_print}', $max_print, __('Selected items NOT ADDED to print queue. Only {max_print} can be printed at once')); //mfc
         utility::jsAlert($msg);
@@ -138,6 +135,7 @@ if (isset($_GET['action']) AND $_GET['action'] == 'print') {
     $member_datas = array();
     while ($member_d = $member_q->fetch_assoc()) {
         if ($member_d['member_id']) {
+            slims_generate_barcode_png((string)$member_d['member_id'], (string)($sysconf['barcode_encoding'] ?? 'code128'), 2, false);
             $member_datas[] = $member_d;
         }
     }

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
 const QRCode = require('qrcode');
 
@@ -82,7 +83,9 @@ async function run() {
   const desktopDir = path.resolve(__dirname, '..');
   const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, 'package.json'), 'utf8'));
   const appVersion = String(pkg.version || '9.8.4').trim();
-  const tmpData = path.join(desktopDir, '.tmp', 'smoke-data');
+  // Place smoke storage outside DocumentRoot (mirrors %LOCALAPPDATA%\SLiMS-Desktop) so root .htaccess
+  // dot-directory rewrite rules do not block aliased /images, /files, or /repository requests.
+  const tmpData = path.join(os.tmpdir(), 'slims-desktop-smoke-data');
   if (fs.existsSync(tmpData)) fs.rmSync(tmpData, { recursive: true, force: true });
 
   const paths = resolveAppPaths({
@@ -599,6 +602,64 @@ async function run() {
     }).trim();
     assert.ok(phpClassifyTest.includes('PHP_CLASSIFY_4LAYER_OK'), `4-layer classification test failed: ${phpClassifyTest}`);
     console.log('   ' + phpClassifyTest);
+
+    // Verify server-side barcode PNG generation fix (no manual barcode.php AJAX call!)
+    const bcAddRes = await httpRequest(`${lanBase}/admin/modules/bibliography/item_barcode_generator.php`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    }, new URLSearchParams({ 'itemID[]': 'B00001', itemAction: 'Add To Print Queue' }).toString(), lanJar);
+    assert.strictEqual(bcAddRes.statusCode, 200, 'item_barcode_generator POST must return 200');
+    const bcPrintRes = await httpRequest(`${lanBase}/admin/modules/bibliography/item_barcode_generator.php?action=print`, {}, null, lanJar);
+    assert.strictEqual(bcPrintRes.statusCode, 200, 'item_barcode_generator print must return 200');
+    const bcPngRes = await httpRequest(`${lanBase}/images/barcodes/B00001.png`);
+    assert.strictEqual(bcPngRes.statusCode, 200, 'Generated barcode PNG /images/barcodes/B00001.png must return HTTP 200 (not 404)');
+    assert.strictEqual(bcPngRes.body.slice(0, 4).toString('hex'), '89504e47', 'Barcode file must be a valid PNG image');
+
+    // Verify Label QRCode Special (list view, settings simulation view, quick toggle, queue & print SVG output)
+    const lqrsListRes = await httpRequest(`${lanBase}/admin/modules/bibliography/label_qr_barcode.php`, {}, null, lanJar);
+    assert.strictEqual(lqrsListRes.statusCode, 200, 'label_qr_barcode.php must return 200');
+    const lqrsListHtml = lqrsListRes.body.toString('utf8');
+    assert.ok(
+      lqrsListHtml.includes('Label QRCode Special') &&
+      lqrsListHtml.includes('Belum Ada Klasifikasi') &&
+      lqrsListHtml.includes('QR + Barcode'),
+      'Label QRCode Special list view must render toolbar and classification filters'
+    );
+
+    const lqrsSetRes = await httpRequest(`${lanBase}/admin/modules/bibliography/label_qr_barcode.php?view=settings`, {}, null, lanJar);
+    assert.strictEqual(lqrsSetRes.statusCode, 200, 'label_qr_barcode.php?view=settings must return 200');
+    const lqrsSetHtml = lqrsSetRes.body.toString('utf8');
+    assert.ok(
+      lqrsSetHtml.includes('lqrsSimStage') &&
+      lqrsSetHtml.includes('Standar A4 2 Kolom') &&
+      lqrsSetHtml.includes('Tom &amp; Jerry 121') &&
+      lqrsSetHtml.includes('ddc-bg-hex'),
+      'Label QRCode Special settings view must include live cm simulation, presets, and DDC color controls'
+    );
+
+    const lqrsToggleRes = await httpRequest(`${lanBase}/admin/modules/bibliography/label_qr_barcode.php?action=quick_toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, JSON.stringify({ code_mode: 'mix', barcode_orientation: 'vertical', code_position: 'left' }), lanJar);
+    assert.strictEqual(lqrsToggleRes.statusCode, 200);
+    assert.strictEqual(JSON.parse(lqrsToggleRes.body.toString('utf8')).ok, true, 'quick_toggle must persist settings');
+
+    const lqrsQueueRes = await httpRequest(`${lanBase}/admin/modules/bibliography/label_qr_barcode.php?action=queue_add`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    }, new URLSearchParams({ 'itemID[]': '1' }).toString(), lanJar);
+    assert.strictEqual(lqrsQueueRes.statusCode, 200);
+    assert.strictEqual(JSON.parse(lqrsQueueRes.body.toString('utf8')).count, 1, 'queue_add must queue item #1');
+
+    const lqrsPrintRes = await httpRequest(`${lanBase}/admin/modules/bibliography/label_qr_barcode.php?action=print`, {}, null, lanJar);
+    assert.strictEqual(lqrsPrintRes.statusCode, 200, 'label_qr_barcode print must return 200');
+    const lqrsPrintFile = path.join(paths.filesDir, 'label_qr_special_print_admin.html');
+    assert.ok(fs.existsSync(lqrsPrintFile), 'Print HTML file must be written into SLIMS_DATA_DIR/storage/files');
+    const lqrsPrintHtml = fs.readFileSync(lqrsPrintFile, 'utf8');
+    const svgMatches = lqrsPrintHtml.match(/<svg[\s>]/gi) || [];
+    assert.ok(svgMatches.length >= 2, `Expected at least 2 inline SVG elements (QR + 1D Barcode), got ${svgMatches.length}`);
+    assert.ok(lqrsPrintHtml.includes('Background graphics') && lqrsPrintHtml.includes('Scale = 100%'), 'Print preview must include browser print tips');
+    console.log(`   BARCODE_FIX_AND_LABEL_QR_OK svgCount=${svgMatches.length} pngBytes=${bcPngRes.body.length}`);
 
     const opacSearchRes = await httpRequest(`${lanBase}/index.php?keywords=Linux&search=search`);
     assert.strictEqual(opacSearchRes.statusCode, 200, 'OPAC search must return 200');
