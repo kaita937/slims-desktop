@@ -31,3 +31,4 @@ $menu['membership.header-tools'] = array('Header', __('TOOLS'));
 $menu['membership.member-card-printing'] = array(__('Member Card Printing'), MWB.'membership/member_card_generator.php', __('Print Member Card'));
 $menu['membership.member-data-export'] = array(__('Member Data Export'), MWB.'membership/export.php', __('Export Members Data To CSV File'));
 $menu['membership.member-data-import'] = array(__('Member Data Import'), MWB.'membership/import.php', __('Import Members Data From CSV File'));
+$menu['membership.member-excel-import'] = array(__('Import Excel Siswa'), MWB.'membership/import_excel.php', __('Import Members / Students Data From Excel (.xlsx, .xls, .ods, .csv)'));

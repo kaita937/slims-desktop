@@ -729,6 +729,166 @@ async function run() {
     }
     console.log(`   BARCODE_FIX_AND_LABEL_QR_OK svgCount=${svgMatches.length} pngBytes=${bcPngRes.body.length} ${refCheckOut} REPORTING_REF_OK`);
 
+    // Verify Flexible Excel Student Import (UI, template .xlsx, multi-format parser, default password = NIS, OPAC login & changePass, skip/update)
+    const mxlsPageRes = await httpRequest(`${lanBase}/admin/modules/membership/import_excel.php`, {}, null, lanJar);
+    assert.strictEqual(mxlsPageRes.statusCode, 200, 'import_excel.php must return 200');
+    const mxlsPageHtml = mxlsPageRes.body.toString('utf8');
+    assert.ok(
+      mxlsPageHtml.includes('Import Excel Siswa') &&
+      mxlsPageHtml.includes('Download Template Excel (.xlsx)') &&
+      mxlsPageHtml.includes('action=download_template') &&
+      !mxlsPageHtml.includes('import.php" class="btn btn-sm btn-outline-secondary notAJAX') &&
+      !mxlsPageHtml.includes('index.php" class="btn btn-sm btn-outline-primary notAJAX'),
+      'import_excel.php must render upload UI without notAJAX on navigation links'
+    );
+
+    const mxlsTplRes = await httpRequest(`${lanBase}/admin/modules/membership/import_excel.php?action=download_template`, {}, null, lanJar);
+    assert.strictEqual(mxlsTplRes.statusCode, 200, 'Template .xlsx download must return 200');
+    assert.strictEqual(mxlsTplRes.body.slice(0, 4).toString('hex'), '504b0304', 'Template download must be a valid .xlsx ZIP archive');
+
+    const mxlsTestScript = [
+      "define('INDEX_AUTH', 1);",
+      "require $argv[1] . '/sysconfig.inc.php';",
+      "require $argv[1] . '/admin/modules/membership/import_excel.inc.php';",
+      "$tmpDir = sys_get_temp_dir();",
+      // 1. Non-standard XLSX: banner rows 1-2, header row 3, NIS + NISN + Tingkat + Rombel + TTL Indonesian date
+      "$ss = new \\PhpOffice\\PhpSpreadsheet\\Spreadsheet();",
+      "$sh = $ss->getActiveSheet();",
+      "$sh->setTitle('X IPA 1');",
+      "$sh->setCellValue('A1', 'DAFTAR SISWA TAHUN AJARAN 2026/2027');",
+      "$sh->setCellValue('A2', 'SMA NEGERI CONTOH');",
+      "$headers = ['NIS', 'NISN', 'Nama Siswa', 'L/P', 'TTL', 'Tingkat', 'Rombel', 'No. HP (WA)'];",
+      "foreach ($headers as $i => $h) { $sh->setCellValueByColumnAndRow($i + 1, 3, $h); }",
+      "$rows = [",
+      "  ['009901', '0089990001', 'Andi Pratama', 'L', 'Palembang, 15 Januari 2009', 'X', 'IPA 1', '081234567890'],",
+      "  ['009902', '0089990002', 'Dewi Lestari', 'P', '39821', 'X', 'IPA 2', '085612345678'],",
+      "  ['009903', '0089990003', 'Raka Putra', '2', '2009-08-17', 'XI', 'IPS 1', '087800001111'],",
+      "];",
+      "foreach ($rows as $ri => $rv) {",
+      "  foreach ($rv as $ci => $v) { $sh->setCellValueExplicitByColumnAndRow($ci + 1, $ri + 4, (string)$v, \\PhpOffice\\PhpSpreadsheet\\Cell\\DataType::TYPE_STRING); }",
+      "}",
+      "$xlsxFile = $tmpDir . '/mxls_smoke.xlsx';",
+      "\\PhpOffice\\PhpSpreadsheet\\IOFactory::createWriter($ss, 'Xlsx')->save($xlsxFile);",
+      "$loaded = slims_mxls_load_spreadsheet($xlsxFile, 'xlsx');",
+      "$det = slims_mxls_detect_header_row($loaded['spreadsheet']->getSheet(0), 20);",
+      "if ($det['header_row'] !== 3) { fwrite(STDERR, 'Header detect failed: ' . json_encode($det)); exit(1); }",
+      "$cols = slims_mxls_extract_columns($loaded['spreadsheet']->getSheet(0), $det['header_row'], $det['header_parent_row'], $det['data_start_row']);",
+      "$map = slims_mxls_auto_map_columns($cols);",
+      "if ($map['member_id'] !== 1 || $map['nis_password'] !== 1 || $map['pin'] !== 2 || $map['member_name'] !== 3 || $map['inst_name'] !== 6 || $map['inst_name_extra'] !== 7) { fwrite(STDERR, 'Auto-map failed: ' . json_encode($map)); exit(2); }",
+      // 2. Execute INSERT with default password = NIS
+      "$opts = ['sheet_mode'=>'single','sheet_index'=>0,'data_start_row'=>4,'col_map'=>$map,'password_mode'=>'nis','fallback_member_id'=>1,'duplicate_mode'=>'skip','update_password'=>0,'save_nisn_to_pin'=>1,'default_member_type_id'=>1,'default_register_date'=>'2026-12-30','default_expire_date'=>'2027-12-30'];",
+      "$parsed = slims_mxls_build_rows_from_spreadsheet($loaded['spreadsheet'], $opts);",
+      "$pdo = \\SLiMS\\DB::getInstance();",
+      "$res = slims_mxls_execute_import($dbs, $pdo, $parsed, $opts);",
+      "if ($res['counts']['inserted'] !== 3 || $res['counts']['errors'] !== 0) { fwrite(STDERR, 'Insert failed: ' . json_encode($res)); exit(3); }",
+      "$r1 = $pdo->query(\"SELECT member_name, gender, birth_date, inst_name, pin, member_phone, mpasswd FROM member WHERE member_id='009901'\")->fetch(PDO::FETCH_ASSOC);",
+      "if (!$r1 || $r1['birth_date'] !== '2009-01-15' || $r1['inst_name'] !== 'X IPA 1' || $r1['pin'] !== '0089990001' || $r1['member_phone'] !== '081234567890' || !password_verify('009901', $r1['mpasswd'])) { fwrite(STDERR, 'Row 009901 mismatch: ' . json_encode($r1)); exit(4); }",
+      // 3. Skip duplicate check
+      "$resSkip = slims_mxls_execute_import($dbs, $pdo, $parsed, $opts);",
+      "if ($resSkip['counts']['skipped'] !== 3) { fwrite(STDERR, 'Skip mode failed: ' . json_encode($resSkip)); exit(5); }",
+      // 4. Update mode (change class, preserve existing password when update_password=0)
+      "$pdo->query(\"UPDATE member SET mpasswd='\" . password_hash('CustomPass1!', PASSWORD_BCRYPT) . \"' WHERE member_id='009902'\");",
+      "$parsed[1]['inst_name'] = 'XI IPA 2';",
+      "$optsUpd = $opts; $optsUpd['duplicate_mode'] = 'update'; $optsUpd['update_password'] = 0;",
+      "$resUpd = slims_mxls_execute_import($dbs, $pdo, [$parsed[1]], $optsUpd);",
+      "$r2 = $pdo->query(\"SELECT inst_name, mpasswd FROM member WHERE member_id='009902'\")->fetch(PDO::FETCH_ASSOC);",
+      "if ($resUpd['counts']['updated'] !== 1 || $r2['inst_name'] !== 'XI IPA 2' || !password_verify('CustomPass1!', $r2['mpasswd'])) { fwrite(STDERR, 'Update preserve pw failed: ' . json_encode($r2)); exit(6); }",
+      // 5. Semicolon CSV (Excel Indonesia) & HTML-disguised .xls (Dapodik style)
+      "$csvFile = $tmpDir . '/mxls_smoke.csv';",
+      "file_put_contents($csvFile, \"\\xEF\\xBB\\xBFNIS;Nama Lengkap;L/P;Kelas\\n009910;Bima Sakti;L;XII IPA 3\\n\");",
+      "$cLoad = slims_mxls_load_spreadsheet($csvFile, 'csv');",
+      "$cCols = slims_mxls_extract_columns($cLoad['spreadsheet']->getSheet(0), 1, 0, 2);",
+      "if (count($cCols) !== 4 || $cCols[0]['header'] !== 'NIS') { fwrite(STDERR, 'CSV semicolon failed: ' . json_encode($cCols)); exit(7); }",
+      "$htmlXls = $tmpDir . '/mxls_dapodik.xls';",
+      "file_put_contents($htmlXls, '<html><body><table><tr><th>NIPD</th><th>Nama Peserta Didik</th><th>JK</th></tr><tr><td>009920</td><td>Citra Kirana</td><td>P</td></tr></table></body></html>');",
+      "$hLoad = slims_mxls_load_spreadsheet($htmlXls, 'xls');",
+      "$hCols = slims_mxls_extract_columns($hLoad['spreadsheet']->getSheet(0), 1, 0, 2);",
+      "if (count($hCols) !== 3 || $hCols[1]['header'] !== 'Nama Peserta Didik') { fwrite(STDERR, 'HTML xls failed: ' . json_encode($hCols)); exit(8); }",
+      // 6. Template xlsx generator sanity check
+      "$tplOut = $tmpDir . '/mxls_tpl_check.xlsx';",
+      "if (!slims_mxls_generate_template_xlsx($dbs, $tplOut)) { fwrite(STDERR, 'Template gen failed'); exit(9); }",
+      "@unlink($xlsxFile); @unlink($csvFile); @unlink($htmlXls); @unlink($tplOut);",
+      "echo 'MEMBER_EXCEL_IMPORT_ENGINE_OK';"
+    ].join(' ');
+
+    const mxlsCliOut = execFileSync(db.phpBin, [
+      '-d', `extension_dir=${path.join(paths.phpDir, 'ext')}`,
+      '-d', 'extension=gd',
+      '-d', 'extension=mysqli',
+      '-d', 'extension=pdo_mysql',
+      '-d', 'extension=mbstring',
+      '-d', 'extension=intl',
+      '-d', 'extension=gettext',
+      '-d', 'extension=fileinfo',
+      '-d', 'extension=zip',
+      '-d', 'extension=openssl',
+      '-r', mxlsTestScript,
+      paths.slimsRoot
+    ], {
+      cwd: paths.slimsRoot,
+      env: {
+        ...process.env,
+        SLIMS_DESKTOP: '1',
+        SLIMS_DATA_DIR: paths.dataRoot,
+        SLIMS_DB_HOST: '127.0.0.1',
+        SLIMS_DB_PORT: String(db.port),
+        SLIMS_DB_NAME: 'slims',
+        SLIMS_DB_USER: 'root',
+        SLIMS_DB_PASS: ''
+      },
+      windowsHide: true,
+      encoding: 'utf8'
+    }).trim();
+    assert.ok(mxlsCliOut.includes('MEMBER_EXCEL_IMPORT_ENGINE_OK'), `Excel import engine test failed: ${mxlsCliOut}`);
+
+    // Verify imported student 009901 logs into OPAC with default password = NIS (009901), then changes password in My Account
+    try {
+      const stuJar = new CookieJar();
+      const stuLoginPg = await httpRequest(`${lanBase}/index.php?p=member`, {}, null, stuJar);
+      const stuHtml = stuLoginPg.body.toString('utf8');
+      const sCsrf = stuHtml.match(/name=["'](_csrf_token_[^"']+)["'][^>]*value=["']([^"']+)["']/i)
+        || stuHtml.match(/value=["']([^"']+)["'][^>]*name=["'](_csrf_token_[^"']+)["']/i);
+      assert.ok(sCsrf, 'Student OPAC CSRF token must exist');
+      const sCsrfName = sCsrf[1].startsWith('_csrf_token_') ? sCsrf[1] : sCsrf[2];
+      const sCsrfVal = sCsrf[1].startsWith('_csrf_token_') ? sCsrf[2] : sCsrf[1];
+      await httpRequest(`${lanBase}/index.php?p=member`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+      }, new URLSearchParams({
+        [sCsrfName]: sCsrfVal,
+        memberID: '009901',
+        memberPassWord: '009901',
+        logMeIn: 'Login'
+      }).toString(), stuJar);
+      const stuArea = await httpRequest(`${lanBase}/index.php?p=member`, {}, null, stuJar);
+      assert.ok(stuArea.body.toString('utf8').includes('Andi Pratama'), 'Imported student 009901 must log into OPAC using default password = NIS');
+
+      const chPwRes = await httpRequest(`${lanBase}/index.php?p=member&sec=my_account`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+      }, new URLSearchParams({
+        currPass: '009901',
+        newPass: 'SiswaBaru99!',
+        newPass2: 'SiswaBaru99!',
+        changePass: 'Save'
+      }).toString(), stuJar);
+      assert.strictEqual(chPwRes.statusCode, 200, 'OPAC student changePass must return 200');
+      const verifyNewPw = execFileSync(db.phpBin, [
+        '-d', `extension_dir=${path.join(paths.phpDir, 'ext')}`,
+        '-d', 'extension=mysqli',
+        '-r', "$c = new mysqli('127.0.0.1', 'root', '', 'slims', (int)$argv[1]); $h = $c->query(\"SELECT mpasswd FROM member WHERE member_id='009901'\")->fetch_row()[0]; echo password_verify('SiswaBaru99!', $h) ? 'PW_CHANGED_OK' : 'PW_CHANGE_FAIL';",
+        String(db.port)
+      ], {
+        cwd: paths.slimsRoot,
+        windowsHide: true,
+        encoding: 'utf8'
+      }).trim();
+      assert.ok(verifyNewPw.includes('PW_CHANGED_OK'), `Student password change failed: ${verifyNewPw}`);
+    } finally {
+      db.execSql("DELETE FROM member WHERE member_id IN ('009901','009902','009903','009910','009920');", 'slims');
+    }
+    console.log(`   ${mxlsCliOut} OPAC_NIS_LOGIN_AND_CHANGE_PW_OK`);
+
     const opacSearchRes = await httpRequest(`${lanBase}/index.php?keywords=Linux&search=search`);
     assert.strictEqual(opacSearchRes.statusCode, 200, 'OPAC search must return 200');
     assert.ok(opacSearchRes.body.toString('utf8').includes('Linux In a Nutshell'), 'OPAC search must find indexed sample books');
